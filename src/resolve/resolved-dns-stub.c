@@ -1497,32 +1497,6 @@ static void dns_stub_address(int family, bool proxy, union in_addr_union *ret) {
                 };
 }
 
-static void manager_dns_stub_stop_family(Manager *m, int family) {
-        assert(m);
-
-        if (family == AF_INET) {
-                m->dns_stub_udp_event_source = sd_event_source_disable_unref(m->dns_stub_udp_event_source);
-                m->dns_stub_tcp_event_source = sd_event_source_disable_unref(m->dns_stub_tcp_event_source);
-                m->dns_proxy_stub_udp_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_udp_event_source);
-                m->dns_proxy_stub_tcp_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_tcp_event_source);
-        } else {
-                assert(family == AF_INET6);
-                m->dns_stub_udp6_event_source = sd_event_source_disable_unref(m->dns_stub_udp6_event_source);
-                m->dns_stub_tcp6_event_source = sd_event_source_disable_unref(m->dns_stub_tcp6_event_source);
-                m->dns_proxy_stub_udp6_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_udp6_event_source);
-                m->dns_proxy_stub_tcp6_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_tcp6_event_source);
-        }
-}
-
-static bool manager_dns_stub_is_listening(Manager *m) {
-        assert(m);
-
-        return m->dns_stub_udp_event_source || m->dns_stub_tcp_event_source ||
-                m->dns_proxy_stub_udp_event_source || m->dns_proxy_stub_tcp_event_source ||
-                m->dns_stub_udp6_event_source || m->dns_stub_tcp6_event_source ||
-                m->dns_proxy_stub_udp6_event_source || m->dns_proxy_stub_tcp6_event_source;
-}
-
 int manager_dns_stub_start(Manager *m) {
         int r;
 
@@ -1547,21 +1521,20 @@ int manager_dns_stub_start(Manager *m) {
                         { AF_INET6, true,  SOCK_DGRAM  },
                         { AF_INET6, true,  SOCK_STREAM },
                 };
-                bool skip_ipv4 = false, skip_ipv6 = false;
-                int unexpected_r = 0;
 
-                log_debug("Creating stub listener using %s.",
+                log_debug("Creating stub listener using %s over %s.",
                           m->dns_stub_listener_mode == DNS_STUB_LISTENER_UDP ? "UDP" :
                           m->dns_stub_listener_mode == DNS_STUB_LISTENER_TCP ? "TCP" :
-                          "UDP/TCP");
+                          "UDP/TCP",
+                          m->dns_stub_listener_family == DNS_STUB_LISTENER_FAMILY_IPV4 ? "IPv4" :
+                          m->dns_stub_listener_family == DNS_STUB_LISTENER_FAMILY_IPV6 ? "IPv6" :
+                          "IPv4/IPv6");
 
                 FOREACH_ELEMENT(s, stub_sockets) {
                         _cleanup_free_ char *pretty = NULL, *busy_socket = NULL;
-                        bool *skip = s->family == AF_INET ? &skip_ipv4 : &skip_ipv6;
-                        const char *family_name = s->family == AF_INET ? "IPv4" : "IPv6";
                         union in_addr_union a;
 
-                        if (*skip)
+                        if (!dns_stub_listener_family_includes(m->dns_stub_listener_family, s->family))
                                 continue;
                         if (m->dns_stub_listener_mode == DNS_STUB_LISTENER_UDP && s->socket_type == SOCK_STREAM)
                                 continue;
@@ -1579,39 +1552,22 @@ int manager_dns_stub_start(Manager *m) {
                                      s->socket_type == SOCK_DGRAM ? "UDP" : "TCP", pretty) < 0)
                                 return log_oom();
 
-                        /* Problems with the stub over one address family never take away the stub over
-                         * the other one. Only fail below if unexpected errors left no stub socket at all. */
-
-                        if (IN_SET(r, -EADDRNOTAVAIL, -EAFNOSUPPORT))
-                                /* The address or the address family is not available, e.g. because
-                                 * 127.0.0.1 was removed from the loopback interface, or IPv6 is disabled. */
-                                log_warning_errno(r,
-                                                  "Failed to listen on %s: %m\n"
-                                                  "Not providing the local DNS stub over %s.",
-                                                  busy_socket, family_name);
-                        else if (IN_SET(r, -EADDRINUSE, -EPERM))
-                                /* Another DNS server uses the address, e.g. through a wildcard socket. */
+                        /* If another DNS server uses one of our addresses, e.g. through a wildcard socket,
+                         * step aside completely, so that clients never talk to two different servers. Any
+                         * other failure, e.g. because the address family configured with
+                         * DNSStubListenerFamily= is not available, is fatal. */
+                        if (IN_SET(r, -EADDRINUSE, -EPERM)) {
                                 log_warning_errno(r,
                                                   r == -EADDRINUSE ? "Another process is already listening on %s.\n"
-                                                  "Turning off local DNS stub support over %s." :
+                                                  "Turning off local DNS stub support." :
                                                   "Failed to listen on %s: %m.\n"
-                                                  "Turning off local DNS stub support over %s.",
-                                                  busy_socket, family_name);
-                        else {
-                                log_warning_errno(r, "Failed to listen on %s: %m", busy_socket);
-                                if (unexpected_r == 0)
-                                        unexpected_r = r;
+                                                  "Turning off local DNS stub support.",
+                                                  busy_socket);
+                                manager_dns_stub_stop(m);
+                                break;
                         }
 
-                        manager_dns_stub_stop_family(m, s->family);
-                        *skip = true;
-                }
-
-                if (!manager_dns_stub_is_listening(m)) {
-                        if (unexpected_r < 0)
-                                return log_error_errno(unexpected_r, "Failed to listen on any local DNS stub socket: %m");
-
-                        log_warning("Local DNS stub not available over any address family, turning off local DNS stub support.");
+                        return log_error_errno(r, "Failed to listen on %s: %m", busy_socket);
                 }
         }
 
@@ -1634,8 +1590,14 @@ int manager_dns_stub_start(Manager *m) {
 void manager_dns_stub_stop(Manager *m) {
         assert(m);
 
-        manager_dns_stub_stop_family(m, AF_INET);
-        manager_dns_stub_stop_family(m, AF_INET6);
+        m->dns_stub_udp_event_source = sd_event_source_disable_unref(m->dns_stub_udp_event_source);
+        m->dns_stub_tcp_event_source = sd_event_source_disable_unref(m->dns_stub_tcp_event_source);
+        m->dns_proxy_stub_udp_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_udp_event_source);
+        m->dns_proxy_stub_tcp_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_tcp_event_source);
+        m->dns_stub_udp6_event_source = sd_event_source_disable_unref(m->dns_stub_udp6_event_source);
+        m->dns_stub_tcp6_event_source = sd_event_source_disable_unref(m->dns_stub_tcp6_event_source);
+        m->dns_proxy_stub_udp6_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_udp6_event_source);
+        m->dns_proxy_stub_tcp6_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_tcp6_event_source);
 }
 
 static const char* const dns_stub_listener_mode_table[_DNS_STUB_LISTENER_MODE_MAX] = {
@@ -1645,3 +1607,10 @@ static const char* const dns_stub_listener_mode_table[_DNS_STUB_LISTENER_MODE_MA
         [DNS_STUB_LISTENER_YES] = "yes",
 };
 DEFINE_STRING_TABLE_LOOKUP_WITH_BOOLEAN(dns_stub_listener_mode, DnsStubListenerMode, DNS_STUB_LISTENER_YES);
+
+static const char* const dns_stub_listener_family_table[_DNS_STUB_LISTENER_FAMILY_MAX] = {
+        [DNS_STUB_LISTENER_FAMILY_IPV4] = "ipv4",
+        [DNS_STUB_LISTENER_FAMILY_IPV6] = "ipv6",
+        [DNS_STUB_LISTENER_FAMILY_BOTH] = "both",
+};
+DEFINE_STRING_TABLE_LOOKUP(dns_stub_listener_family, DnsStubListenerFamily);

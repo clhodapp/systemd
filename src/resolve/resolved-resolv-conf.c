@@ -268,7 +268,10 @@ static int write_uplink_resolv_conf_contents(FILE *f, OrderedSet *dns, OrderedSe
         return fflush_and_check(f);
 }
 
-static int write_stub_resolv_conf_contents(FILE *f, OrderedSet *dns, OrderedSet *domains) {
+static int write_stub_resolv_conf_contents(FILE *f, Manager *m, OrderedSet *domains) {
+        assert(f);
+        assert(m);
+
         fputs("# This is "PRIVATE_STUB_RESOLV_CONF" managed by man:systemd-resolved(8).\n"
               "# Do not edit.\n"
               "#\n"
@@ -288,9 +291,15 @@ static int write_stub_resolv_conf_contents(FILE *f, OrderedSet *dns, OrderedSet 
               "#\n"
               "# See man:systemd-resolved.service(8) for details about the supported modes of\n"
               "# operation for /etc/resolv.conf.\n"
-              "\n"
-              "nameserver 127.0.0.53\n"
-              "options edns0 trust-ad\n", f);
+              "\n", f);
+
+        /* List the stub addresses selected with DNSStubListenerFamily= */
+        if (dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET))
+                fputs("nameserver 127.0.0.53\n", f);
+        if (dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET6))
+                fputs("nameserver fc53:5353::5353\n", f);
+
+        fputs("options edns0 trust-ad\n", f);
 
         if (ordered_set_isempty(domains))
                 fputs("search .\n", f); /* Make sure that if the local hostname is chosen as fqdn this does not
@@ -338,7 +347,7 @@ int manager_write_resolv_conf(Manager *m) {
 
                 (void) fchmod(fileno(f_stub), 0644);
 
-                r = write_stub_resolv_conf_contents(f_stub, dns, domains);
+                r = write_stub_resolv_conf_contents(f_stub, m, domains);
                 if (r < 0)
                         return log_warning_errno(r, "Failed to write new %s, ignoring: %m", PRIVATE_STUB_RESOLV_CONF);
 
