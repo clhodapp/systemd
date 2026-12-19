@@ -352,8 +352,9 @@
 
         <para>Note that some container managers recognize <filename>/etc/resolv.conf</filename> as provided
         by <command>systemd-resolved</command> only if it lists 127.0.0.53 as the only DNS server. With
-        <literal>ipv6</literal> or <literal>both</literal>, they may hand containers that do not share the
-        host's network namespace other DNS servers, or the unreachable IPv6 stub address.</para>
+        <literal>ipv6</literal> or <literal>both</literal>, they may write other DNS servers, or the IPv6 stub
+        address, which is unreachable there, into the <filename>/etc/resolv.conf</filename> of containers that
+        do not share the host's network namespace.</para>
 
         <para>If listening on one of the selected addresses fails for a reason other than the address and
         port already being in use (see above), for example because IPv6 is disabled,
