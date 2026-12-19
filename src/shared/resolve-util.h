@@ -19,6 +19,11 @@
  * routed to the loopback interface in the same way. */
 #define IN6ADDR_DNS_PROXY_STUB_INIT { { { 0xfc,0x53,0x53,0x53, 0,0,0,0, 0,0,0,0, 0,0,0x53,0x54 } } }
 
+/* The priority of the routing policy rules that make the IPv6 stub addresses unreachable when their local
+ * routes are missing: after the lookup in the local table (priority 0), before the one in the main table
+ * (priority 32766). */
+#define DNS_STUB_IPV6_RULE_PRIORITY 32765U
+
 /* The reverse lookup names of the two IPv6 stub addresses */
 #define DNS_STUB_IPV6_REVERSE_NAME "3.5.3.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.3.5.3.5.3.5.c.f.ip6.arpa"
 #define DNS_PROXY_STUB_IPV6_REVERSE_NAME "4.5.3.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.3.5.3.5.3.5.c.f.ip6.arpa"
@@ -87,6 +92,7 @@ DECLARE_STRING_TABLE_LOOKUP(dnssec_mode, DnssecMode);
 
 DECLARE_STRING_TABLE_LOOKUP(dns_over_tls_mode, DnsOverTlsMode);
 
+bool in6_addr_is_dns_stub(const struct in6_addr *a);
 bool dns_server_address_valid(int family, const union in_addr_union *sa);
 
 DECLARE_STRING_TABLE_LOOKUP(dns_cache_mode, DnsCacheMode);

@@ -2060,8 +2060,7 @@ bool manager_server_is_stub(Manager *m, DnsServer *s) {
                 return true;
 
         if (s->family == AF_INET6 &&
-            (in6_addr_equal(&s->address.in6, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT) ||
-             in6_addr_equal(&s->address.in6, &(const struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT)) &&
+            in6_addr_is_dns_stub(&s->address.in6) &&
             dns_server_port(s) == 53)
                 return true;
 

@@ -30,6 +30,13 @@ static const char* const dns_over_tls_mode_table[_DNS_OVER_TLS_MODE_MAX] = {
 };
 DEFINE_STRING_TABLE_LOOKUP_WITH_BOOLEAN(dns_over_tls_mode, DnsOverTlsMode, DNS_OVER_TLS_YES);
 
+bool in6_addr_is_dns_stub(const struct in6_addr *a) {
+        assert(a);
+
+        return in6_addr_equal(a, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT) ||
+                in6_addr_equal(a, &(const struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT);
+}
+
 bool dns_server_address_valid(int family, const union in_addr_union *sa) {
 
         /* Refuses the 0 IP addresses as well as 127.0.0.53/127.0.0.54 and fc53:5353::5353/fc53:5353::5354
@@ -41,9 +48,7 @@ bool dns_server_address_valid(int family, const union in_addr_union *sa) {
         if (family == AF_INET && IN_SET(be32toh(sa->in.s_addr), INADDR_DNS_STUB, INADDR_DNS_PROXY_STUB))
                 return false;
 
-        if (family == AF_INET6 &&
-            (in6_addr_equal(&sa->in6, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT) ||
-             in6_addr_equal(&sa->in6, &(const struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT)))
+        if (family == AF_INET6 && in6_addr_is_dns_stub(&sa->in6))
                 return false;
 
         return true;
