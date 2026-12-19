@@ -40,7 +40,7 @@
 #define ADVERTISE_EXTRA_DATAGRAM_SIZE_MAX DNS_PACKET_UNICAST_SIZE_LARGE_MAX
 
 static int manager_dns_stub_fd_extra(Manager *m, DnsStubListenerExtra *l, int type);
-static int manager_dns_stub_fd(Manager *m, int family, const union in_addr_union *listen_address, int type);
+static int manager_dns_stub_fd_existing(Manager *m, int family, const union in_addr_union *listen_address, int type);
 
 static void dns_stub_listener_extra_hash_func(const DnsStubListenerExtra *a, struct siphash *state) {
         assert(a);
@@ -569,7 +569,7 @@ static int find_socket_fd(
         if (l)
                 return manager_dns_stub_fd_extra(m, l, type);
 
-        return manager_dns_stub_fd(m, family, listen_address, type);
+        return manager_dns_stub_fd_existing(m, family, listen_address, type);
 }
 
 static int dns_stub_send(
@@ -1497,6 +1497,37 @@ static void dns_stub_address(int family, bool proxy, union in_addr_union *ret) {
                 *ret = (union in_addr_union) {
                         .in6 = proxy ? (struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT : (struct in6_addr) IN6ADDR_DNS_STUB_INIT,
                 };
+}
+
+static int manager_dns_stub_fd_existing(
+                Manager *m,
+                int family,
+                const union in_addr_union *listen_addr,
+                int type) {
+
+        sd_event_source **event_source;
+        union in_addr_union expected;
+
+        assert(m);
+        assert(listen_addr);
+
+        /* Returns the main stub socket for replies sent from the specified address. Only
+         * manager_dns_stub_start() opens these sockets, so that they always match the configuration: if
+         * the socket is not open (anymore), e.g. because the configuration was reloaded while the query was
+         * pending, the reply is dropped. */
+
+        if (!IN_SET(family, AF_INET, AF_INET6))
+                return -EAFNOSUPPORT;
+
+        dns_stub_address(family, address_is_proxy(family, listen_addr), &expected);
+        if (!in_addr_equal(family, listen_addr, &expected))
+                return -ENOENT;
+
+        event_source = manager_dns_stub_event_source(m, family, listen_addr, type);
+        if (!event_source || !*event_source)
+                return -ENOENT;
+
+        return sd_event_source_get_io_fd(*event_source);
 }
 
 static int dns_stub_ipv6_route_check(Manager *m, const struct in6_addr *address) {
