@@ -8,8 +8,13 @@
 #include "log.h"
 #include "loopback-setup.h"
 #include "missing-network.h"
-#include "resolve-util.h"
 #include "time-util.h"
+
+#if ENABLE_RESOLVE
+#include <linux/fib_rules.h>
+
+#include "resolve-util.h"
+#endif
 
 #define LOOPBACK_SETUP_TIMEOUT_USEC (5 * USEC_PER_SEC)
 
@@ -115,7 +120,8 @@ static int add_ipv6_address(sd_netlink *rtnl, struct state *s) {
         if (r < 0)
                 return r;
 
-        uint32_t flags = IFA_F_PERMANENT|IFA_F_NOPREFIXROUTE;
+        /* The loopback interface does no duplicate address detection, so do not leave ::1 tentative. */
+        uint32_t flags = IFA_F_PERMANENT|IFA_F_NOPREFIXROUTE|IFA_F_NODAD;
         r = sd_netlink_message_append_u32(req, IFA_FLAGS, flags);
         if (r < 0)
                 return r;
@@ -191,6 +197,51 @@ static int add_ipv6_dns_stub_route(sd_netlink *rtnl, struct state *s, const stru
         s->n_messages++;
         return 0;
 }
+
+static int add_ipv6_dns_stub_rule(sd_netlink *rtnl, struct state *s, const struct in6_addr *address) {
+        _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *req = NULL;
+        int r;
+
+        assert(rtnl);
+        assert(s);
+        assert(address);
+
+        /* Make an IPv6 DNS stub address unreachable unless the local table routes it, so that DNS queries
+         * to it never follow another route off the host. Unlike the local route, the rule is not tied to
+         * the loopback interface, so it stays in place when the interface is taken down or IPv6 is
+         * disabled on it. */
+
+        r = sd_rtnl_message_new_routing_policy_rule(rtnl, &req, RTM_NEWRULE, AF_INET6);
+        if (r < 0)
+                return r;
+
+        r = sd_rtnl_message_routing_policy_rule_set_action(req, FR_ACT_UNREACHABLE);
+        if (r < 0)
+                return r;
+
+        r = sd_rtnl_message_routing_policy_rule_set_dst_prefixlen(req, 128);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_in6_addr(req, FRA_DST, address);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_u32(req, FRA_PRIORITY, DNS_STUB_IPV6_RULE_PRIORITY);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_u8(req, FRA_PROTOCOL, RTPROT_BOOT);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_call_async(rtnl, /* ret_slot= */ NULL, req, generic_handler, /* destroy_callback= */ NULL, s, USEC_INFINITY, "systemd-loopback-ipv6-dns-stub-rule");
+        if (r < 0)
+                return r;
+
+        s->n_messages++;
+        return 0;
+}
 #endif
 
 static int check_loopback(sd_netlink *rtnl) {
@@ -223,18 +274,32 @@ int loopback_setup(void) {
                 .error_message = "Failed to add address ::1 to loopback interface",
                 .success_message = "Successfully added address ::1 to loopback interface",
                 .eexist_message = "::1 has already been added to loopback interface",
-        }, state_stub = {
-                .error_message = "Failed to add route for IPv6 DNS stub address to loopback interface",
-                .success_message = "Successfully added route for IPv6 DNS stub address to loopback interface",
-                .eexist_message = "Route for IPv6 DNS stub address has already been added to loopback interface",
-        }, state_proxy_stub = {
-                .error_message = "Failed to add route for IPv6 DNS proxy stub address to loopback interface",
-                .success_message = "Successfully added route for IPv6 DNS proxy stub address to loopback interface",
-                .eexist_message = "Route for IPv6 DNS proxy stub address has already been added to loopback interface",
         }, state_up = {
                 .error_message = "Failed to bring loopback interface up",
                 .success_message = "Successfully brought loopback interface up",
         };
+#if ENABLE_RESOLVE
+        struct state state_stub_route = {
+                .error_message = "Failed to add route for IPv6 DNS stub address to loopback interface",
+                .success_message = "Successfully added route for IPv6 DNS stub address to loopback interface",
+                .eexist_message = "Route for IPv6 DNS stub address has already been added to loopback interface",
+        }, state_proxy_stub_route = {
+                .error_message = "Failed to add route for IPv6 DNS proxy stub address to loopback interface",
+                .success_message = "Successfully added route for IPv6 DNS proxy stub address to loopback interface",
+                .eexist_message = "Route for IPv6 DNS proxy stub address has already been added to loopback interface",
+        }, state_stub_rule = {
+                .error_message = "Failed to add unreachable rule for IPv6 DNS stub address",
+                .success_message = "Successfully added unreachable rule for IPv6 DNS stub address",
+                .eexist_message = "Unreachable rule for IPv6 DNS stub address has already been added",
+        }, state_proxy_stub_rule = {
+                .error_message = "Failed to add unreachable rule for IPv6 DNS proxy stub address",
+                .success_message = "Successfully added unreachable rule for IPv6 DNS proxy stub address",
+                .eexist_message = "Unreachable rule for IPv6 DNS proxy stub address has already been added",
+        };
+        struct state *stub_states[] = {
+                &state_stub_route, &state_proxy_stub_route, &state_stub_rule, &state_proxy_stub_rule,
+        };
+#endif
         int r;
 
         /* Note, we, generally assume callers ignore the return code here (except test cases), hence only log add LOG_WARN level. */
@@ -264,16 +329,32 @@ int loopback_setup(void) {
 #if ENABLE_RESOLVE
         /* Must be enqueued after the interface start request: the kernel refuses to add a route to an
          * interface that is down, and processes the requests in order. */
-        r = add_ipv6_dns_stub_route(rtnl, &state_stub, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT);
+        r = add_ipv6_dns_stub_route(rtnl, &state_stub_route, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT);
         if (r < 0)
                 return log_warning_errno(r, "Failed to enqueue IPv6 DNS stub route add request, ignoring: %m");
 
-        r = add_ipv6_dns_stub_route(rtnl, &state_proxy_stub, &(struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT);
+        r = add_ipv6_dns_stub_route(rtnl, &state_proxy_stub_route, &(struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT);
         if (r < 0)
                 return log_warning_errno(r, "Failed to enqueue IPv6 DNS proxy stub route add request, ignoring: %m");
+
+        r = add_ipv6_dns_stub_rule(rtnl, &state_stub_rule, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to enqueue IPv6 DNS stub rule add request, ignoring: %m");
+
+        r = add_ipv6_dns_stub_rule(rtnl, &state_proxy_stub_rule, &(struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to enqueue IPv6 DNS proxy stub rule add request, ignoring: %m");
 #endif
 
-        while (state_4.n_messages + state_6.n_messages + state_stub.n_messages + state_proxy_stub.n_messages + state_up.n_messages > 0) {
+        for (;;) {
+                unsigned n_messages = state_4.n_messages + state_6.n_messages + state_up.n_messages;
+#if ENABLE_RESOLVE
+                FOREACH_ELEMENT(s, stub_states)
+                        n_messages += (*s)->n_messages;
+#endif
+                if (n_messages == 0)
+                        break;
+
                 r = sd_netlink_wait(rtnl, LOOPBACK_SETUP_TIMEOUT_USEC);
                 if (r < 0)
                         return log_warning_errno(r, "Failed to wait for netlink event, ignoring: %m");
@@ -282,6 +363,16 @@ int loopback_setup(void) {
                 if (r < 0)
                         return log_warning_errno(r, "Failed to process netlink event, ignoring: %m");
         }
+
+#if ENABLE_RESOLVE
+        /* systemd-resolved refuses to listen on an IPv6 DNS stub address whose route is missing, but let's
+         * make unexpected failures visible here too. Without IPv6 or without privileges they are expected. */
+        FOREACH_ELEMENT(s, stub_states)
+                if ((*s)->rcode < 0 &&
+                    !IN_SET((*s)->rcode, -EEXIST, -EAFNOSUPPORT) &&
+                    !ERRNO_IS_NEG_PRIVILEGE((*s)->rcode))
+                        log_warning_errno((*s)->rcode, "%s, ignoring: %m", (*s)->error_message);
+#endif
 
         /* Note that we don't really care whether the addresses could be added or not */
         if (state_up.rcode != 0) {

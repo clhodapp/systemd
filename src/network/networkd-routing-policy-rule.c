@@ -18,6 +18,7 @@
 #include "networkd-util.h"
 #include "ordered-set.h"
 #include "parse-util.h"
+#include "resolve-util.h"
 #include "set.h"
 #include "siphash24.h"
 #include "string-table.h"
@@ -810,6 +811,18 @@ static void manager_unmark_routing_policy_rule(Manager *m, const RoutingPolicyRu
         routing_policy_rule_unmark(existing);
 }
 
+static bool routing_policy_rule_is_dns_stub(const RoutingPolicyRule *rule) {
+        assert(rule);
+
+        /* loopback_setup() adds rules with RTPROT_BOOT that make the IPv6 DNS stub addresses unreachable
+         * when their local routes are missing, so that DNS queries to them never leave the host. */
+        return rule->protocol == RTPROT_BOOT &&
+                rule->family == AF_INET6 &&
+                rule->action == FR_ACT_UNREACHABLE &&
+                rule->to.prefixlen == 128 &&
+                in6_addr_is_dns_stub(&rule->to.address.in6);
+}
+
 int link_drop_routing_policy_rules(Link *link, bool only_static) {
         RoutingPolicyRule *rule;
         int r = 0;
@@ -819,8 +832,8 @@ int link_drop_routing_policy_rules(Link *link, bool only_static) {
 
         /* First, mark all existing rules. */
         SET_FOREACH(rule, link->manager->rules) {
-                /* Do not touch rules managed by kernel. */
-                if (rule->protocol == RTPROT_KERNEL)
+                /* Do not touch rules managed by kernel, or by loopback_setup(). */
+                if (rule->protocol == RTPROT_KERNEL || routing_policy_rule_is_dns_stub(rule))
                         continue;
 
                 /* Ignore rules not assigned yet or already removing. */
