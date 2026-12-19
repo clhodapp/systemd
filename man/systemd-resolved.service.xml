@@ -65,8 +65,8 @@
       <command>systemd-resolved</command>.</para></listitem>
 
       <listitem><para>Additionally, <command>systemd-resolved</command> provides a local DNS stub listener on
-      the IP addresses 127.0.0.53 and 127.0.0.54 on the local loopback interface, and fc53:5353::5353 and
-      fc53:5353::5354, which are routed to it. <varname>DNSStubListener=</varname> and
+      the IP addresses 127.0.0.53, 127.0.0.54, fc53:5353::5353 and fc53:5353::5354 on the local loopback
+      interface. <varname>DNSStubListener=</varname> and
       <varname>DNSStubListenerFamily=</varname> in
       <citerefentry><refentrytitle>resolved.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry> select
       which of these addresses are used.
@@ -570,9 +570,9 @@ search foobar.com barbar.com
     <para>The <command>systemd-resolved</command> service listens on the following IP ports:</para>
 
     <itemizedlist>
-      <listitem><para>Port 53 on IPv4 addresses 127.0.0.53 and 127.0.0.54 (both are on the local loopback
-      interface <literal>lo</literal>) and on IPv6 addresses fc53:5353::5353 and fc53:5353::5354 (both are
-      routed to the local loopback interface), as selected with <varname>DNSStubListener=</varname> and
+      <listitem><para>Port 53 on addresses 127.0.0.53, 127.0.0.54, fc53:5353::5353 and fc53:5353::5354 (all
+      on the local loopback interface <literal>lo</literal>), as selected with
+      <varname>DNSStubListener=</varname> and
       <varname>DNSStubListenerFamily=</varname>. This is the local DNS stub, as discussed above. Both UDP and
       TCP are covered.</para></listitem>
 
