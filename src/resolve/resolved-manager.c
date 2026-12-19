@@ -2054,6 +2054,12 @@ bool manager_server_is_stub(Manager *m, DnsServer *s) {
             dns_server_port(s) == 53)
                 return true;
 
+        if (s->family == AF_INET6 &&
+            (in6_addr_equal(&s->address.in6, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT) ||
+             in6_addr_equal(&s->address.in6, &(const struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT)) &&
+            dns_server_port(s) == 53)
+                return true;
+
         /* Main reason to call this is to check server data against the extra listeners, and filter things
          * out. */
         ORDERED_SET_FOREACH(l, m->dns_extra_stub_listeners)
