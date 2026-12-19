@@ -1628,6 +1628,9 @@ static int manager_dns_stub_watch_ipv6_routes(Manager *m) {
                 dns_stub_address(AF_INET6, proxy, &a);
 
                 r = dns_stub_ipv6_route_check(m, &a.in6);
+                if (ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                        return log_error_errno(r, "IPv6 is not available, cannot listen on IPv6 DNS stub address %s: %m",
+                                               IN6_ADDR_TO_STRING(&a.in6));
                 if (r < 0)
                         return log_error_errno(r, "Failed to check the route for IPv6 DNS stub address %s: %m",
                                                IN6_ADDR_TO_STRING(&a.in6));
