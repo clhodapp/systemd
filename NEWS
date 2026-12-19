@@ -91,6 +91,35 @@ CHANGES WITH 264 in spe:
           definitions via the new org.freedesktop.sysupdate1.NoTransfers
           D-Bus error.
 
+        Changes in systemd-resolved and resolvectl:
+
+        * systemd-resolved can now offer its DNS stub on IPv6 addresses:
+          fc53:5353::5353 for the full stub and fc53:5353::5354 for the
+          "proxy" stub, the counterparts of 127.0.0.53 and 127.0.0.54. The
+          new DNSStubListenerFamily= setting in resolved.conf selects the
+          addresses: "ipv4" (the default, which keeps the previous
+          behaviour), "ipv6" (e.g. for hosts without IPv4 loopback address)
+          or "both". The selected full stub addresses are listed in
+          /run/systemd/resolve/stub-resolv.conf. The setting is also exposed
+          as the DNSStubListenerFamily D-Bus property. Failing to listen on
+          a selected address is now fatal, unless another process already
+          uses it, in which case the stub is turned off as before.
+
+        * The IPv6 stub addresses are not assigned to the loopback
+          interface. Instead, the service manager (and systemd-nspawn)
+          routes them to it when setting it up, with ::1 as the preferred
+          source address, and systemd-networkd leaves these routes alone.
+          Both IPv6 stub addresses only accept requests from the local host.
+          The kernel drops the routes when the loopback interface is taken
+          down; the new example configuration
+          80-loopback-dns-stub.network.example lets systemd-networkd restore
+          them.
+
+        * The _localdnsstub and _localdnsproxy names now also resolve to the
+          IPv6 stub addresses, and reverse lookups of these addresses resolve
+          to the names. The IPv6 stub addresses are never used as upstream
+          DNS servers.
+
 
 CHANGES WITH 263:
 

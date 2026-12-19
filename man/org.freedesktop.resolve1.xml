@@ -151,6 +151,8 @@ node /org/freedesktop/resolve1 {
       @org.freedesktop.DBus.Property.EmitsChangedSignal("false")
       readonly s DNSStubListener = '...';
       @org.freedesktop.DBus.Property.EmitsChangedSignal("false")
+      readonly s DNSStubListenerFamily = '...';
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("false")
       readonly s ResolvConfMode = '...';
   };
   interface org.freedesktop.DBus.Peer { ... };
@@ -244,6 +246,8 @@ node /org/freedesktop/resolve1 {
     <variablelist class="dbus-property" generated="True" extra-ref="DNSSECNegativeTrustAnchors"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="DNSStubListener"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="DNSStubListenerFamily"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="ResolvConfMode"/>
 
@@ -684,6 +688,10 @@ node /org/freedesktop/resolve1 {
       <literal>udp</literal> (only the UDP listener is enabled), and <literal>tcp</literal> (only the TCP
       listener is enabled).</para>
 
+      <para>The <varname>DNSStubListenerFamily</varname> property reports which addresses the stub listener
+      uses. Possible values are <literal>ipv4</literal> (127.0.0.53 and 127.0.0.54), <literal>ipv6</literal>
+      (fc53:5353::5353 and fc53:5353::5354), and <literal>both</literal> (all four addresses).</para>
+
       <para>The <varname>DNSSECNegativeTrustAnchors</varname> property contains a list of recognized DNSSEC
       negative trust anchors and contains a list of domains.</para>
     </refsect2>
@@ -976,6 +984,7 @@ $ gdbus introspect --system \
       <title>The Manager Object</title>
 
       <para><function>GetDelegate()</function> and <function>ListDelegates()</function> were added in version 258.</para>
+      <para><varname>DNSStubListenerFamily</varname> was added in version 264.</para>
     </refsect2>
   </refsect1>
 

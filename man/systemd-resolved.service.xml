@@ -65,19 +65,34 @@
       <command>systemd-resolved</command>.</para></listitem>
 
       <listitem><para>Additionally, <command>systemd-resolved</command> provides a local DNS stub listener on
-      the IP addresses 127.0.0.53 and 127.0.0.54 on the local loopback interface. Programs issuing DNS
-      requests directly, bypassing any local API may be directed to this stub, in order to connect them to
-      <command>systemd-resolved</command>. Note however that it is strongly recommended that local programs
-      use the glibc NSS or bus APIs instead (as described above), as various network resolution concepts
-      (such as link-local addressing, or LLMNR Unicode domains) cannot be mapped to the unicast DNS
-      protocol.</para>
+      the IP addresses 127.0.0.53 and 127.0.0.54 on the local loopback interface, and optionally on the IPv6
+      addresses fc53:5353::5353 and fc53:5353::5354, see <varname>DNSStubListenerFamily=</varname> in
+      <citerefentry><refentrytitle>resolved.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
+      Programs issuing DNS requests directly, bypassing any local API may be directed to this stub, in order
+      to connect them to <command>systemd-resolved</command>. Note however that it is strongly recommended
+      that local programs use the glibc NSS or bus APIs instead (as described above), as various network
+      resolution concepts (such as link-local addressing, or LLMNR Unicode domains) cannot be mapped to the
+      unicast DNS protocol.</para>
 
-      <para id="proxy-stub">The DNS stub resolver on 127.0.0.53 provides the full feature set of the local
-      resolver, which includes offering LLMNR/MulticastDNS resolution. The DNS stub resolver on 127.0.0.54
-      provides a more limited resolver, that operates in "proxy" mode only, i.e. it will pass most DNS
-      messages relatively unmodified to the current upstream DNS servers and back, but not try to process the
-      messages locally, and hence does not validate DNSSEC, or offer up LLMNR/MulticastDNS. (It will
-      translate to DNS-over-TLS communication if needed however.)</para></listitem>
+      <para id="proxy-stub">The DNS stub resolver on 127.0.0.53 and fc53:5353::5353 provides the full feature
+      set of the local resolver, which includes offering LLMNR/MulticastDNS resolution. The DNS stub resolver
+      on 127.0.0.54 and fc53:5353::5354 provides a more limited resolver, that operates in "proxy" mode only,
+      i.e. it will pass most DNS messages relatively unmodified to the current upstream DNS servers and back,
+      but not try to process the messages locally, and hence does not validate DNSSEC, or offer up
+      LLMNR/MulticastDNS. (It will translate to DNS-over-TLS communication if needed however.)</para>
+
+      <para>IPv6 has no range of loopback addresses like 127.0.0.0/8, so the IPv6 stub addresses are not
+      assigned to the loopback interface. Instead, the service manager routes them to the loopback interface
+      when setting it up, with ::1 as the preferred source address. Clients have to use ::1 as their source
+      address to get replies, which they do unless they explicitly bind to another address. Both IPv6 stub
+      addresses, including the "proxy" one, only accept requests from the local host. Use
+      <varname>DNSStubListenerExtra=</varname> to offer the stub to other hosts.</para>
+
+      <para>The kernel removes the routes when the loopback interface is taken down, and does not restore them
+      when it is brought up again. On hosts that take the loopback interface down and up while running,
+      <citerefentry><refentrytitle>systemd-networkd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+      can restore them, see the example configuration
+      <filename>/usr/lib/systemd/network/80-loopback-dns-stub.network.example</filename>.</para></listitem>
     </itemizedlist>
 
     <para>The DNS servers contacted are determined from the global settings in
@@ -125,11 +140,12 @@
       This assigns a stable hostname to the local outbound IP addresses, useful for referencing them
       independently of the current network configuration state.</para></listitem>
 
-      <listitem><para>The hostname <literal>_localdnsstub</literal> is resolved to the IP address 127.0.0.53,
-      i.e. the address the local DNS stub (see above) is listening on.</para></listitem>
+      <listitem><para>The hostname <literal>_localdnsstub</literal> is resolved to the IP addresses 127.0.0.53
+      and fc53:5353::5353, i.e. the addresses the local DNS stub (see above) may listen on.</para></listitem>
 
-      <listitem><para>The hostname <literal>_localdnsproxy</literal> is resolved to the IP address 127.0.0.54,
-      i.e. the address the local DNS proxy (see above) is listening on.</para></listitem>
+      <listitem><para>The hostname <literal>_localdnsproxy</literal> is resolved to the IP addresses
+      127.0.0.54 and fc53:5353::5354, i.e. the addresses the local DNS proxy (see above) may listen
+      on.</para></listitem>
 
       <listitem><para>The files matching <filename>/etc/systemd/resolve/static.d/*.rr</filename>,
       <filename>/run/systemd/resolve/static.d/*.rr</filename>,
@@ -402,7 +418,9 @@ search foobar.com barbar.com
     <itemizedlist>
       <listitem><para><command>systemd-resolved</command> maintains the
       <filename>/run/systemd/resolve/stub-resolv.conf</filename> file for compatibility with traditional
-      Linux programs. This file lists the 127.0.0.53 DNS stub (see above) as the only DNS server. It also
+      Linux programs. This file lists the DNS stub addresses selected with
+      <varname>DNSStubListenerFamily=</varname> (see above) as the only DNS servers, i.e. by default
+      127.0.0.53 only. It also
       contains a list of search domains that are in use by <command>systemd-resolved</command>. The list of
       search domains is always kept up-to-date. Note that
       <filename>/run/systemd/resolve/stub-resolv.conf</filename> should not be used directly by applications,
@@ -414,7 +432,8 @@ search foobar.com barbar.com
       <listitem><para>A static file <filename>/usr/lib/systemd/resolv.conf</filename> is provided that lists
       the 127.0.0.53 DNS stub (see above) as only DNS server. This file may be symlinked from
       <filename>/etc/resolv.conf</filename> in order to connect all local clients that bypass local DNS APIs
-      to <command>systemd-resolved</command>. This file does not contain any search domains.
+      to <command>systemd-resolved</command>. This file does not contain any search domains, and does not
+      list the IPv6 stub address, so it is not suitable for <varname>DNSStubListenerFamily=ipv6</varname>.
       </para></listitem>
 
       <listitem><para><command>systemd-resolved</command> maintains the
@@ -550,8 +569,9 @@ search foobar.com barbar.com
 
     <itemizedlist>
       <listitem><para>Port 53 on IPv4 addresses 127.0.0.53 and 127.0.0.54 (both are on the local loopback
-      interface <literal>lo</literal>). This is the local DNS stub, as discussed above. Both UDP and TCP are
-      covered.</para></listitem>
+      interface <literal>lo</literal>), and on IPv6 addresses fc53:5353::5353 and fc53:5353::5354 (both
+      routed to the local loopback interface), depending on <varname>DNSStubListenerFamily=</varname>. This
+      is the local DNS stub, as discussed above. Both UDP and TCP are covered.</para></listitem>
 
       <listitem><para>Port 5353 on all local addresses, both IPv4 and IPv6 (0.0.0.0 and ::0), for
       MulticastDNS on UDP. Note that even though the socket is bound to all local interfaces via the selected
