@@ -6,6 +6,8 @@
 #include "errno-util.h"
 #include "log.h"
 #include "loopback-setup.h"
+#include "path-util.h"
+#include "socket-util.h"
 #include "tests.h"
 
 TEST_RET(loopback_setup) {
@@ -37,9 +39,15 @@ TEST_RET(loopback_setup) {
         ASSERT_OK_ERRNO(system("ip -4 route show table local"));
 
 #if ENABLE_RESOLVE
-        log_info("> ipv6 DNS stub routes");
-        ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table local type local dev lo | grep '^local fc53:5353::5353 ' >/dev/null"));
-        ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table local type local dev lo | grep '^local fc53:5353::5354 ' >/dev/null"));
+        if (!socket_ipv6_is_supported() || find_executable("ip", /* ret_filename= */ NULL) < 0)
+                log_info("> ipv6 DNS stub routes and rules: skipped, no IPv6 or no ip(8)");
+        else {
+                log_info("> ipv6 DNS stub routes and rules");
+                ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table local type local dev lo | grep '^local fc53:5353::5353 ' >/dev/null"));
+                ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table local type local dev lo | grep '^local fc53:5353::5354 ' >/dev/null"));
+                ASSERT_OK_ZERO_ERRNO(system("ip -6 rule show | grep 'to fc53:5353::5353 unreachable' >/dev/null"));
+                ASSERT_OK_ZERO_ERRNO(system("ip -6 rule show | grep 'to fc53:5353::5354 unreachable' >/dev/null"));
+        }
 #endif
 
         return EXIT_SUCCESS;

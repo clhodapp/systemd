@@ -28,13 +28,17 @@ if conf.get('ENABLE_NETWORKD') == 1
                 '80-wifi-station.network.example',
         )
 
-        if conf.get('ENABLE_RESOLVE') == 1
-                example_network_files += files('80-loopback-dns-stub.network.example')
-        endif
-
         install_data(
                 example_network_files,
                 install_dir : networkdir)
+
+        # Only installed as an example, also with default-network=true: as an active config, it would make
+        # networkd manage the loopback interface on every system, instead of other .network files for it.
+        if conf.get('ENABLE_RESOLVE') == 1
+                install_data(
+                        '80-loopback-dns-stub.network.example',
+                        install_dir : networkdir)
+        endif
 
         if get_option('default-network')
                 foreach f : example_network_files
