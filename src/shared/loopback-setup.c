@@ -173,6 +173,13 @@ static int add_ipv6_dns_stub_route(sd_netlink *rtnl, struct state *s, const stru
         if (r < 0)
                 return r;
 
+        /* Make clients use ::1 as the source address, like they use 127.0.0.1 to reach 127.0.0.53.
+         * systemd-resolved binds its sockets to the loopback interface, and its replies to any other
+         * local address, e.g. a global address of another interface, could not leave through it. */
+        r = sd_netlink_message_append_in6_addr(req, RTA_PREFSRC, &in6addr_loopback);
+        if (r < 0)
+                return r;
+
         r = sd_netlink_message_append_u32(req, RTA_OIF, LOOPBACK_IFINDEX);
         if (r < 0)
                 return r;
