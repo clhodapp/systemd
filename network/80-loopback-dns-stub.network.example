@@ -26,9 +26,11 @@ KeepConfiguration=yes
 [Route]
 Type=local
 Destination=fc53:5353::5353/128
+PreferredSource=::1
 Protocol=boot
 
 [Route]
 Type=local
 Destination=fc53:5353::5354/128
+PreferredSource=::1
 Protocol=boot
