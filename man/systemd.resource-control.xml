@@ -845,8 +845,9 @@ CPUWeight=20   DisableControllers=cpu              /          \
 
               <row>
                 <entry><constant>localhost</constant></entry>
-                <entry>127.0.0.0/8 ::1/128</entry>
-                <entry>All addresses on the local loopback</entry>
+                <entry>127.0.0.0/8 ::1/128 fc53:5353::5353/128 fc53:5353::5354/128</entry>
+                <entry>All addresses on the local loopback, including the IPv6 addresses of the DNS stub of
+                <citerefentry><refentrytitle>systemd-resolved.service</refentrytitle><manvolnum>8</manvolnum></citerefentry></entry>
               </row>
 
               <row>

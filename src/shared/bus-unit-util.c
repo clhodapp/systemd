@@ -42,6 +42,7 @@
 #include "percent-util.h"
 #include "pidref.h"
 #include "process-util.h"
+#include "resolve-util.h"
 #include "rlimit-util.h"
 #include "seccomp-util.h"
 #include "securebits-util.h"
@@ -890,7 +891,8 @@ static int bus_append_parse_ip_address_filter(sd_bus_message *m, const char *fie
                         return bus_log_create_error(r);
 
         } else if (is_localhost(eq)) {
-                /* "localhost" is a shortcut for 127.0.0.0/8 and ::1/128 */
+                /* "localhost" is a shortcut for 127.0.0.0/8, ::1/128, and the IPv6 DNS stub addresses
+                 * fc53:5353::5353/128 and fc53:5353::5354/128 */
 
                 prefix.in.s_addr = htobe32(0x7f000000);
                 r = bus_append_ip_address_access(m, AF_INET, &prefix, 8);
@@ -898,6 +900,16 @@ static int bus_append_parse_ip_address_filter(sd_bus_message *m, const char *fie
                         return bus_log_create_error(r);
 
                 prefix.in6 = (struct in6_addr) IN6ADDR_LOOPBACK_INIT;
+                r = bus_append_ip_address_access(m, AF_INET6, &prefix, 128);
+                if (r < 0)
+                        return r;
+
+                prefix.in6 = (struct in6_addr) IN6ADDR_DNS_STUB_INIT;
+                r = bus_append_ip_address_access(m, AF_INET6, &prefix, 128);
+                if (r < 0)
+                        return r;
+
+                prefix.in6 = (struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT;
                 r = bus_append_ip_address_access(m, AF_INET6, &prefix, 128);
                 if (r < 0)
                         return r;
