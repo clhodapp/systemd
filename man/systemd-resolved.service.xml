@@ -65,9 +65,11 @@
       <command>systemd-resolved</command>.</para></listitem>
 
       <listitem><para>Additionally, <command>systemd-resolved</command> provides a local DNS stub listener on
-      the IP addresses 127.0.0.53 and 127.0.0.54 on the local loopback interface, and optionally on the IPv6
-      addresses fc53:5353::5353 and fc53:5353::5354, see <varname>DNSStubListenerFamily=</varname> in
-      <citerefentry><refentrytitle>resolved.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
+      the IP addresses 127.0.0.53 and 127.0.0.54 on the local loopback interface, and fc53:5353::5353 and
+      fc53:5353::5354, which are routed to it. <varname>DNSStubListener=</varname> and
+      <varname>DNSStubListenerFamily=</varname> in
+      <citerefentry><refentrytitle>resolved.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry> select
+      which of these addresses are used.
       Programs issuing DNS requests directly, bypassing any local API may be directed to this stub, in order
       to connect them to <command>systemd-resolved</command>. Note however that it is strongly recommended
       that local programs use the glibc NSS or bus APIs instead (as described above), as various network
@@ -569,9 +571,10 @@ search foobar.com barbar.com
 
     <itemizedlist>
       <listitem><para>Port 53 on IPv4 addresses 127.0.0.53 and 127.0.0.54 (both are on the local loopback
-      interface <literal>lo</literal>), and on IPv6 addresses fc53:5353::5353 and fc53:5353::5354 (both
-      routed to the local loopback interface), depending on <varname>DNSStubListenerFamily=</varname>. This
-      is the local DNS stub, as discussed above. Both UDP and TCP are covered.</para></listitem>
+      interface <literal>lo</literal>) and on IPv6 addresses fc53:5353::5353 and fc53:5353::5354 (both are
+      routed to the local loopback interface), as selected with <varname>DNSStubListener=</varname> and
+      <varname>DNSStubListenerFamily=</varname>. This is the local DNS stub, as discussed above. Both UDP and
+      TCP are covered.</para></listitem>
 
       <listitem><para>Port 5353 on all local addresses, both IPv4 and IPv6 (0.0.0.0 and ::0), for
       MulticastDNS on UDP. Note that even though the socket is bound to all local interfaces via the selected
