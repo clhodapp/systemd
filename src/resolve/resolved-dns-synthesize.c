@@ -422,19 +422,16 @@ static int synthesize_dns_stub_ptr(
         assert(answer);
 
         if (af == AF_INET6) {
-                _cleanup_free_ char *reverse = NULL;
-                const char *name;
+                const char *reverse, *name;
 
-                if (in6_addr_equal(&address->in6, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT))
+                if (in6_addr_equal(&address->in6, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT)) {
+                        reverse = DNS_STUB_IPV6_REVERSE_NAME;
                         name = "_localdnsstub";
-                else if (in6_addr_equal(&address->in6, &(const struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT))
+                } else if (in6_addr_equal(&address->in6, &(const struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT)) {
+                        reverse = DNS_PROXY_STUB_IPV6_REVERSE_NAME;
                         name = "_localdnsproxy";
-                else
+                } else
                         return 0;
-
-                r = dns_name_reverse(af, address, &reverse);
-                if (r < 0)
-                        return r;
 
                 r = dns_answer_reserve(answer, 1);
                 if (r < 0)

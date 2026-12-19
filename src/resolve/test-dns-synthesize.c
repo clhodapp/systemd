@@ -7,6 +7,7 @@
 #include "dns-question.h"
 #include "dns-rr.h"
 #include "in-addr-util.h"
+#include "resolve-util.h"
 #include "resolved-dns-synthesize.h"
 #include "resolved-manager.h"
 #include "tests.h"
@@ -387,6 +388,16 @@ static void check_stub_ptr6(const char *address, const char *name) {
         rr->ptr.name = strdup(name);
         ASSERT_NOT_NULL(rr->ptr.name);
         ASSERT_TRUE(dns_answer_contains(answer, rr));
+}
+
+TEST(dns_stub_ipv6_reverse_names) {
+        _cleanup_free_ char *stub = NULL, *proxy = NULL;
+
+        ASSERT_OK(dns_name_reverse(AF_INET6, &(union in_addr_union) { .in6 = IN6ADDR_DNS_STUB_INIT }, &stub));
+        ASSERT_STREQ(stub, DNS_STUB_IPV6_REVERSE_NAME);
+
+        ASSERT_OK(dns_name_reverse(AF_INET6, &(union in_addr_union) { .in6 = IN6ADDR_DNS_PROXY_STUB_INIT }, &proxy));
+        ASSERT_STREQ(proxy, DNS_PROXY_STUB_IPV6_REVERSE_NAME);
 }
 
 TEST(dns_synthesize_answer_address_local_dns_stub_ipv6) {

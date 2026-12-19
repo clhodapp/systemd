@@ -19,6 +19,10 @@
  * routed to the loopback interface in the same way. */
 #define IN6ADDR_DNS_PROXY_STUB_INIT { { { 0xfc,0x53,0x53,0x53, 0,0,0,0, 0,0,0,0, 0,0,0x53,0x54 } } }
 
+/* The reverse lookup names of the two IPv6 stub addresses */
+#define DNS_STUB_IPV6_REVERSE_NAME "3.5.3.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.3.5.3.5.3.5.c.f.ip6.arpa"
+#define DNS_PROXY_STUB_IPV6_REVERSE_NAME "4.5.3.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.3.5.3.5.3.5.c.f.ip6.arpa"
+
 /* 127.0.0.2 is an address we always map to the local hostname. This is different from 127.0.0.1 which maps to "localhost" */
 #define INADDR_LOCALADDRESS ((in_addr_t) 0x7f000002U)
 

@@ -19,6 +19,7 @@
 #include "json-util.h"
 #include "log.h"
 #include "random-util.h"
+#include "resolve-util.h"
 #include "resolved-dns-browse-services.h"
 #include "resolved-dns-delegate.h"
 #include "resolved-dns-query.h"
@@ -751,6 +752,12 @@ DnsScopeMatch dns_scope_good_domain(
             is_outbound_hostname(domain) ||
             is_dns_stub_hostname(domain) ||
             is_dns_proxy_stub_hostname(domain))
+                return DNS_SCOPE_NO;
+
+        /* Same for the reverse lookups of the IPv6 stub addresses. Those of the IPv4 stub addresses are
+         * covered by 127.in-addr.arpa above. */
+        if (dns_name_equal(domain, DNS_STUB_IPV6_REVERSE_NAME) > 0 ||
+            dns_name_equal(domain, DNS_PROXY_STUB_IPV6_REVERSE_NAME) > 0)
                 return DNS_SCOPE_NO;
 
         /* Don't look up the local host name via the network, unless user turned of local synthesis of it */
