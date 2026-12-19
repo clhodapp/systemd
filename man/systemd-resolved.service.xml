@@ -85,13 +85,17 @@
 
       <para>IPv6 has no range of loopback addresses like 127.0.0.0/8, so the IPv6 stub addresses are not
       assigned to the loopback interface. Instead, the service manager routes them to the loopback interface
-      when setting it up, with ::1 as the preferred source address. Clients have to use ::1 as their source
-      address to get replies, which they do unless they explicitly bind to another address. Both IPv6 stub
-      addresses, including the "proxy" one, only accept requests from the local host. Use
-      <varname>DNSStubListenerExtra=</varname> to offer the stub to other hosts.</para>
+      when setting it up, with ::1 as the preferred source address, and adds routing policy rules that make
+      them unreachable whenever these routes are missing, so that requests to them do not leave the host.
+      Clients have to use ::1 as their source address to get replies, which they do unless they explicitly
+      bind to another address. Both IPv6 stub addresses, including the "proxy" one, only accept requests
+      from the local host. Use <varname>DNSStubListenerExtra=</varname> to offer the stub to other
+      hosts.</para>
 
-      <para>The kernel removes the routes when the loopback interface is taken down, and does not restore them
-      when it is brought up again. On hosts that take the loopback interface down and up while running,
+      <para><command>systemd-resolved</command> only listens on the IPv6 stub addresses if they are routed to
+      the local host. While the route for fc53:5353::5353 is missing, it is not listed in
+      <filename>/run/systemd/resolve/stub-resolv.conf</filename>. The kernel removes the routes when the
+      loopback interface is taken down or IPv6 is disabled on it, and does not restore them afterwards.
       <citerefentry><refentrytitle>systemd-networkd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
       can restore them, see the example configuration
       <filename>/usr/lib/systemd/network/80-loopback-dns-stub.network.example</filename>.</para></listitem>

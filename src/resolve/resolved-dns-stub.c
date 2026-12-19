@@ -1712,9 +1712,9 @@ int manager_dns_stub_start(Manager *m) {
                                 return log_oom();
 
                         /* If another DNS server uses one of our addresses, e.g. through a wildcard socket,
-                         * step aside completely, so that clients never talk to two different servers. Any
-                         * other failure, e.g. because the address family configured with
-                         * DNSStubListenerFamily= is not available, is fatal. */
+                         * or we may not listen on it, step aside completely, so that clients never talk to
+                         * two different servers. Any other failure, e.g. because the address family
+                         * configured with DNSStubListenerFamily= is not available, is fatal. */
                         if (IN_SET(r, -EADDRINUSE, -EPERM)) {
                                 log_warning_errno(r,
                                                   r == -EADDRINUSE ? "Another process is already listening on %s.\n"

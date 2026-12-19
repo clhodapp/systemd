@@ -335,7 +335,7 @@
         <xi:include href="systemd-resolved.service.xml" xpointer="proxy-stub" />
 
         <para>Note that the DNS stub listener is turned off implicitly when one of its listening addresses and
-        port is already in use.</para>
+        port is already in use, or listening on it is not permitted.</para>
 
         <xi:include href="version-info.xml" xpointer="v232"/></listitem>
       </varlistentry>
@@ -356,9 +356,10 @@
         address, which is unreachable there, into the <filename>/etc/resolv.conf</filename> of containers that
         do not share the host's network namespace.</para>
 
-        <para>If listening on one of the selected addresses fails for a reason other than the address and
-        port already being in use (see above), for example because IPv6 is disabled,
-        <command>systemd-resolved</command> fails to start. See
+        <para>If listening on one of the selected addresses fails for another reason than those above, for
+        example because IPv6 is disabled, or if one of the selected IPv6 addresses is not routed to the local
+        host, <command>systemd-resolved</command> fails to start, or exits when the configuration is
+        reloaded. See
         <citerefentry><refentrytitle>systemd-resolved.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
         for details about the IPv6 addresses.</para>
 
