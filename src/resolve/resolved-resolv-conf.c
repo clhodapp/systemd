@@ -269,8 +269,18 @@ static int write_uplink_resolv_conf_contents(FILE *f, OrderedSet *dns, OrderedSe
 }
 
 static int write_stub_resolv_conf_contents(FILE *f, Manager *m, OrderedSet *domains) {
+        bool ipv4, ipv6;
+
         assert(f);
         assert(m);
+
+        /* List the stub addresses selected with DNSStubListenerFamily=, except the IPv6 one while it is not
+         * routed to the local host. If that leaves none, list 127.0.0.53, so that queries fail locally. */
+        ipv4 = dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET);
+        ipv6 = dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET6) &&
+                !m->dns_stub_ipv6_route_missing;
+        if (!ipv4 && !ipv6)
+                ipv4 = true;
 
         fputs("# This is "PRIVATE_STUB_RESOLV_CONF" managed by man:systemd-resolved(8).\n"
               "# Do not edit.\n"
@@ -293,10 +303,9 @@ static int write_stub_resolv_conf_contents(FILE *f, Manager *m, OrderedSet *doma
               "# operation for /etc/resolv.conf.\n"
               "\n", f);
 
-        /* List the stub addresses selected with DNSStubListenerFamily= */
-        if (dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET))
+        if (ipv4)
                 fputs("nameserver 127.0.0.53\n", f);
-        if (dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET6))
+        if (ipv6)
                 fputs("nameserver fc53:5353::5353\n", f);
 
         fputs("options edns0 trust-ad\n", f);

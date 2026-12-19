@@ -4,6 +4,7 @@
 
 #include "sd-event.h"
 #include "sd-id128.h"
+#include "sd-netlink.h"
 
 #include "alloc-util.h"
 #include "capability-util.h"
@@ -22,6 +23,7 @@
 #include "resolved-dns-stub.h"
 #include "resolved-dns-transaction.h"
 #include "resolved-manager.h"
+#include "resolved-resolv-conf.h"
 #include "set.h"
 #include "siphash24.h"
 #include "socket-util.h"
@@ -1497,6 +1499,126 @@ static void dns_stub_address(int family, bool proxy, union in_addr_union *ret) {
                 };
 }
 
+static int dns_stub_ipv6_route_check(Manager *m, const struct in6_addr *address) {
+        _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *req = NULL, *reply = NULL;
+        uint8_t type;
+        int r;
+
+        assert(m);
+        assert(m->rtnl);
+        assert(address);
+
+        /* Returns > 0 if the specified IPv6 stub address is routed to the local host, and 0 if not.
+         * loopback_setup() adds the local route, and a rule that makes the address unreachable if the
+         * route is missing. Either way, never listen on an address that would make queries leave the
+         * host. */
+
+        r = sd_rtnl_message_new_route(m->rtnl, &req, RTM_GETROUTE, AF_INET6, RTPROT_UNSPEC);
+        if (r < 0)
+                return r;
+
+        r = sd_rtnl_message_route_set_dst_prefixlen(req, 128);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_in6_addr(req, RTA_DST, address);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_call(m->rtnl, req, /* timeout= */ 0, &reply);
+        if (IN_SET(r, -ENETUNREACH, -EHOSTUNREACH, -EACCES, -EINVAL))
+                return 0; /* unreachable, prohibit or blackhole */
+        if (r < 0)
+                return r;
+
+        r = sd_rtnl_message_route_get_type(reply, &type);
+        if (r < 0)
+                return r;
+
+        return type == RTN_LOCAL;
+}
+
+static void manager_dns_stub_update_ipv6_route(Manager *m) {
+        bool missing;
+        int r;
+
+        assert(m);
+
+        r = dns_stub_ipv6_route_check(m, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT);
+        if (r < 0)
+                return (void) log_warning_errno(r, "Failed to check the route for the IPv6 DNS stub address, ignoring: %m");
+
+        missing = r == 0;
+        if (missing == m->dns_stub_ipv6_route_missing)
+                return;
+
+        m->dns_stub_ipv6_route_missing = missing;
+
+        if (missing)
+                log_warning("The IPv6 DNS stub address fc53:5353::5353 is not routed to the local host anymore, "
+                            "not listing it in "PRIVATE_STUB_RESOLV_CONF".");
+        else
+                log_info("The IPv6 DNS stub address fc53:5353::5353 is routed to the local host again, "
+                         "listing it in "PRIVATE_STUB_RESOLV_CONF".");
+
+        (void) manager_write_resolv_conf(m);
+}
+
+static int on_dns_stub_route(sd_netlink *rtnl, sd_netlink_message *mm, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+        struct in6_addr dst;
+        uint8_t prefixlen;
+        int family;
+
+        assert(mm);
+
+        if (sd_rtnl_message_route_get_family(mm, &family) < 0 || family != AF_INET6)
+                return 0;
+        if (sd_rtnl_message_route_get_dst_prefixlen(mm, &prefixlen) < 0 || prefixlen != 128)
+                return 0;
+        if (sd_netlink_message_read_in6_addr(mm, RTA_DST, &dst) < 0 || !in6_addr_is_dns_stub(&dst))
+                return 0;
+
+        manager_dns_stub_update_ipv6_route(m);
+        return 0;
+}
+
+static int manager_dns_stub_watch_ipv6_routes(Manager *m) {
+        int r;
+
+        assert(m);
+
+        /* Check that both IPv6 stub addresses are routed to the local host before listening on them, and
+         * follow the route of the one listed in the stub resolv.conf afterwards. */
+
+        for (int proxy = 0; proxy <= 1; proxy++) {
+                union in_addr_union a;
+
+                dns_stub_address(AF_INET6, proxy, &a);
+
+                r = dns_stub_ipv6_route_check(m, &a.in6);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to check the route for IPv6 DNS stub address %s: %m",
+                                               IN6_ADDR_TO_STRING(&a.in6));
+                if (r == 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(ENETUNREACH),
+                                               "IPv6 DNS stub address %s is not routed to the local host, refusing to listen on it.",
+                                               IN6_ADDR_TO_STRING(&a.in6));
+        }
+
+        m->dns_stub_ipv6_route_missing = false;
+
+        r = sd_netlink_add_match(m->rtnl, &m->dns_stub_new_route_slot, RTM_NEWROUTE, on_dns_stub_route, /* destroy_callback= */ NULL, m, "resolve-stub-NEWROUTE");
+        if (r < 0)
+                return log_error_errno(r, "Failed to watch routes: %m");
+
+        r = sd_netlink_add_match(m->rtnl, &m->dns_stub_del_route_slot, RTM_DELROUTE, on_dns_stub_route, /* destroy_callback= */ NULL, m, "resolve-stub-DELROUTE");
+        if (r < 0)
+                return log_error_errno(r, "Failed to watch routes: %m");
+
+        return 0;
+}
+
 int manager_dns_stub_start(Manager *m) {
         int r;
 
@@ -1529,6 +1651,12 @@ int manager_dns_stub_start(Manager *m) {
                           m->dns_stub_listener_family == DNS_STUB_LISTENER_FAMILY_IPV4 ? "IPv4" :
                           m->dns_stub_listener_family == DNS_STUB_LISTENER_FAMILY_IPV6 ? "IPv6" :
                           "IPv4/IPv6");
+
+                if (dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET6)) {
+                        r = manager_dns_stub_watch_ipv6_routes(m);
+                        if (r < 0)
+                                return r;
+                }
 
                 FOREACH_ELEMENT(s, stub_sockets) {
                         _cleanup_free_ char *pretty = NULL, *busy_socket = NULL;
@@ -1598,6 +1726,10 @@ void manager_dns_stub_stop(Manager *m) {
         m->dns_stub_tcp6_event_source = sd_event_source_disable_unref(m->dns_stub_tcp6_event_source);
         m->dns_proxy_stub_udp6_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_udp6_event_source);
         m->dns_proxy_stub_tcp6_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_tcp6_event_source);
+
+        m->dns_stub_new_route_slot = sd_netlink_slot_unref(m->dns_stub_new_route_slot);
+        m->dns_stub_del_route_slot = sd_netlink_slot_unref(m->dns_stub_del_route_slot);
+        m->dns_stub_ipv6_route_missing = false;
 }
 
 static const char* const dns_stub_listener_mode_table[_DNS_STUB_LISTENER_MODE_MAX] = {
