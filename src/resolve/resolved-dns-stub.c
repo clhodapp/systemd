@@ -5,6 +5,7 @@
 #include "sd-event.h"
 #include "sd-id128.h"
 
+#include "af-list.h"
 #include "alloc-util.h"
 #include "capability-util.h"
 #include "dns-answer.h"
@@ -515,10 +516,42 @@ static bool address_is_proxy(int family, const union in_addr_union *a) {
 
         /* Returns true if the specified address is the DNS "proxy" stub, i.e. where we unconditionally enable bypass mode */
 
-        if (family != AF_INET)
-                return false;
+        switch (family) {
 
-        return be32toh(a->in.s_addr) == INADDR_DNS_PROXY_STUB;
+        case AF_INET:
+                return be32toh(a->in.s_addr) == INADDR_DNS_PROXY_STUB;
+
+        case AF_INET6:
+                return in6_addr_equal(&a->in6, &(const struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT);
+
+        default:
+                return false;
+        }
+}
+
+static bool stub_packet_is_local(DnsPacket *p) {
+        assert(p);
+
+        /* Returns true if a packet received on a main stub socket was sent from the local host. The sockets
+         * are bound to the loopback interface, so that only local traffic reaches them. For IPv4, also
+         * check that both addresses are in 127.0.0.0/8. The IPv6 stub address is not a localhost address,
+         * so for IPv6 check that the packet was sent from ::1 to the IPv6 stub address. loopback_setup()
+         * sets ::1 as the preferred source of the route for that address, and replies to any other
+         * source could not leave through the loopback interface anyway. */
+
+        switch (p->family) {
+
+        case AF_INET:
+                return in_addr_is_localhost(AF_INET, &p->sender) > 0 &&
+                        in_addr_is_localhost(AF_INET, &p->destination) > 0;
+
+        case AF_INET6:
+                return in_addr_is_localhost(AF_INET6, &p->sender) > 0 &&
+                        in6_addr_equal(&p->destination.in6, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT);
+
+        default:
+                return false;
+        }
 }
 
 static int find_socket_fd(
@@ -954,9 +987,8 @@ static void dns_stub_process_query(Manager *m, DnsStubListenerExtra *l, DnsStrea
         assert(p->protocol == DNS_PROTOCOL_DNS);
 
         if (!l && /* l == NULL if this is the main stub */
-            !address_is_proxy(p->family, &p->destination) && /* don't restrict needlessly for 127.0.0.54 */
-            (in_addr_is_localhost(p->family, &p->sender) <= 0 ||
-             in_addr_is_localhost(p->family, &p->destination) <= 0))
+            !address_is_proxy(p->family, &p->destination) && /* don't restrict needlessly for the proxy stubs */
+            !stub_packet_is_local(p))
                 return (void) log_warning("Got packet on unexpected (i.e. non-localhost) IP range, ignoring.");
 
         if (manager_packet_from_our_transaction(m, p))
@@ -1023,7 +1055,7 @@ static void dns_stub_process_query(Manager *m, DnsStubListenerExtra *l, DnsStrea
                 if (r < 0)
                         return (void) log_error_errno(r, "Failed to format destination address: %m");
 
-                log_debug("Got request to DNS proxy address 127.0.0.54, enabling bypass logic.");
+                log_debug("Got request to DNS proxy address %s, enabling bypass logic.", dipa);
                 bypass = true;
                 protocol_flags = SD_RESOLVED_DNS|SD_RESOLVED_NO_ZONE; /* Turn off mDNS/LLMNR for proxy stub. */
         } else if (dns_packet_do(p)) {
@@ -1192,6 +1224,36 @@ static int set_dns_stub_common_tcp_socket_options(int fd) {
         return 0;
 }
 
+static sd_event_source** manager_dns_stub_event_source(
+                Manager *m,
+                int family,
+                const union in_addr_union *listen_addr,
+                int type) {
+
+        bool proxy;
+
+        assert(m);
+        assert(listen_addr);
+
+        proxy = address_is_proxy(family, listen_addr);
+
+        switch (type) {
+
+        case SOCK_DGRAM:
+                if (family == AF_INET6)
+                        return proxy ? &m->dns_proxy_stub_udp6_event_source : &m->dns_stub_udp6_event_source;
+                return proxy ? &m->dns_proxy_stub_udp_event_source : &m->dns_stub_udp_event_source;
+
+        case SOCK_STREAM:
+                if (family == AF_INET6)
+                        return proxy ? &m->dns_proxy_stub_tcp6_event_source : &m->dns_stub_tcp6_event_source;
+                return proxy ? &m->dns_proxy_stub_tcp_event_source : &m->dns_stub_tcp_event_source;
+
+        default:
+                return NULL;
+        }
+}
+
 static int manager_dns_stub_fd(
                 Manager *m,
                 int family,
@@ -1206,13 +1268,11 @@ static int manager_dns_stub_fd(
         int r;
 
         assert(m);
+        assert(IN_SET(family, AF_INET, AF_INET6));
         assert(listen_addr);
 
-        if (type == SOCK_DGRAM)
-                event_source = address_is_proxy(family, listen_addr) ? &m->dns_proxy_stub_udp_event_source : &m->dns_stub_udp_event_source;
-        else if (type == SOCK_STREAM)
-                event_source = address_is_proxy(family, listen_addr) ? &m->dns_proxy_stub_tcp_event_source : &m->dns_stub_tcp_event_source;
-        else
+        event_source = manager_dns_stub_event_source(m, family, listen_addr, type);
+        if (!event_source)
                 return -EPROTONOSUPPORT;
 
         if (*event_source)
@@ -1234,9 +1294,20 @@ static int manager_dns_stub_fd(
 
         /* Set slightly different socket options for the non-proxy and the proxy binding. The former we want
          * to be accessible only from the local host, for the latter it's OK if people use NAT redirects or
-         * so to redirect external traffic to it. */
+         * so to redirect external traffic to it. The IPv6 addresses are routed to the loopback interface
+         * rather than being localhost addresses, so other hosts could reach them just by routing them to
+         * us. Hence both IPv6 bindings are restricted to the local host, and DNSStubListenerExtra= is the
+         * way to make the stub available to other hosts. */
 
-        if (!address_is_proxy(family, listen_addr)) {
+        if (family == AF_INET6) {
+                /* The route for the address might not exist (yet), e.g. if the loopback interface was set
+                 * up by something other than loopback_setup(), so bind even if the address is not local. */
+                r = socket_set_freebind(fd, family, true);
+                if (r < 0)
+                        return r;
+        }
+
+        if (!address_is_proxy(family, listen_addr) || family == AF_INET6) {
                 /* Make sure no traffic from outside the local host can leak to onto this socket */
                 r = socket_bind_to_ifindex(fd, LOOPBACK_IFINDEX);
                 if (r < 0)
@@ -1263,7 +1334,7 @@ static int manager_dns_stub_fd(
         if (r < 0)
                 return r;
 
-        if (bind(fd, &sa.sa, sizeof(sa.in)) < 0)
+        if (bind(fd, &sa.sa, sockaddr_len(&sa)) < 0)
                 return -errno;
 
         if (type == SOCK_STREAM &&
@@ -1413,6 +1484,46 @@ fail:
                                  strnull(pretty));
 }
 
+static void dns_stub_address(int family, bool proxy, union in_addr_union *ret) {
+        assert(IN_SET(family, AF_INET, AF_INET6));
+        assert(ret);
+
+        if (family == AF_INET)
+                *ret = (union in_addr_union) {
+                        .in.s_addr = htobe32(proxy ? INADDR_DNS_PROXY_STUB : INADDR_DNS_STUB),
+                };
+        else
+                *ret = (union in_addr_union) {
+                        .in6 = proxy ? (struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT : (struct in6_addr) IN6ADDR_DNS_STUB_INIT,
+                };
+}
+
+static void manager_dns_stub_stop_family(Manager *m, int family) {
+        assert(m);
+
+        if (family == AF_INET) {
+                m->dns_stub_udp_event_source = sd_event_source_disable_unref(m->dns_stub_udp_event_source);
+                m->dns_stub_tcp_event_source = sd_event_source_disable_unref(m->dns_stub_tcp_event_source);
+                m->dns_proxy_stub_udp_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_udp_event_source);
+                m->dns_proxy_stub_tcp_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_tcp_event_source);
+        } else {
+                assert(family == AF_INET6);
+                m->dns_stub_udp6_event_source = sd_event_source_disable_unref(m->dns_stub_udp6_event_source);
+                m->dns_stub_tcp6_event_source = sd_event_source_disable_unref(m->dns_stub_tcp6_event_source);
+                m->dns_proxy_stub_udp6_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_udp6_event_source);
+                m->dns_proxy_stub_tcp6_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_tcp6_event_source);
+        }
+}
+
+static bool manager_dns_stub_is_listening(Manager *m) {
+        assert(m);
+
+        return m->dns_stub_udp_event_source || m->dns_stub_tcp_event_source ||
+                m->dns_proxy_stub_udp_event_source || m->dns_proxy_stub_tcp_event_source ||
+                m->dns_stub_udp6_event_source || m->dns_stub_tcp6_event_source ||
+                m->dns_proxy_stub_udp6_event_source || m->dns_proxy_stub_tcp6_event_source;
+}
+
 int manager_dns_stub_start(Manager *m) {
         int r;
 
@@ -1424,14 +1535,21 @@ int manager_dns_stub_start(Manager *m) {
                 log_warning("Missing CAP_NET_BIND_SERVICE capability, not creating stub listener on port 53.");
         else {
                 static const struct {
-                        uint32_t addr;
+                        int family;
+                        bool proxy;
                         int socket_type;
                 } stub_sockets[] = {
-                        { INADDR_DNS_STUB,       SOCK_DGRAM  },
-                        { INADDR_DNS_STUB,       SOCK_STREAM },
-                        { INADDR_DNS_PROXY_STUB, SOCK_DGRAM  },
-                        { INADDR_DNS_PROXY_STUB, SOCK_STREAM },
+                        { AF_INET,  false, SOCK_DGRAM  },
+                        { AF_INET,  false, SOCK_STREAM },
+                        { AF_INET,  true,  SOCK_DGRAM  },
+                        { AF_INET,  true,  SOCK_STREAM },
+                        { AF_INET6, false, SOCK_DGRAM  },
+                        { AF_INET6, false, SOCK_STREAM },
+                        { AF_INET6, true,  SOCK_DGRAM  },
+                        { AF_INET6, true,  SOCK_STREAM },
                 };
+                bool skip_ipv4 = false, skip_ipv6 = false;
+                int unexpected_r = 0;
 
                 log_debug("Creating stub listener using %s.",
                           m->dns_stub_listener_mode == DNS_STUB_LISTENER_UDP ? "UDP" :
@@ -1439,39 +1557,73 @@ int manager_dns_stub_start(Manager *m) {
                           "UDP/TCP");
 
                 FOREACH_ELEMENT(s, stub_sockets) {
-                        union in_addr_union a = {
-                                .in.s_addr = htobe32(s->addr),
-                        };
+                        _cleanup_free_ char *pretty = NULL, *busy_socket = NULL;
+                        bool *skip = s->family == AF_INET ? &skip_ipv4 : &skip_ipv6;
+                        union in_addr_union a;
 
+                        if (*skip)
+                                continue;
                         if (m->dns_stub_listener_mode == DNS_STUB_LISTENER_UDP && s->socket_type == SOCK_STREAM)
                                 continue;
                         if (m->dns_stub_listener_mode == DNS_STUB_LISTENER_TCP && s->socket_type == SOCK_DGRAM)
                                 continue;
 
-                        r = manager_dns_stub_fd(m, AF_INET, &a, s->socket_type);
-                        if (r < 0) {
-                                _cleanup_free_ char *busy_socket = NULL;
+                        dns_stub_address(s->family, s->proxy, &a);
 
-                                if (asprintf(&busy_socket,
-                                             "%s socket " IPV4_ADDRESS_FMT_STR ":53",
-                                             s->socket_type == SOCK_DGRAM ? "UDP" : "TCP",
-                                             IPV4_ADDRESS_FMT_VAL(a.in)) < 0)
-                                        return log_oom();
+                        r = manager_dns_stub_fd(m, s->family, &a, s->socket_type);
+                        if (r >= 0)
+                                continue;
 
-                                if (IN_SET(r, -EADDRINUSE, -EPERM)) {
-                                        log_warning_errno(r,
-                                                          r == -EADDRINUSE ? "Another process is already listening on %s.\n"
-                                                          "Turning off local DNS stub support." :
-                                                          "Failed to listen on %s: %m.\n"
-                                                          "Turning off local DNS stub support.",
-                                                          busy_socket);
-                                        manager_dns_stub_stop(m);
-                                        break;
-                                }
+                        if (in_addr_port_to_string(s->family, &a, 53, &pretty) < 0 ||
+                            asprintf(&busy_socket, "%s socket %s",
+                                     s->socket_type == SOCK_DGRAM ? "UDP" : "TCP", pretty) < 0)
+                                return log_oom();
 
-                                return log_error_errno(r, "Failed to listen on %s: %m", busy_socket);
+                        if (IN_SET(r, -EADDRNOTAVAIL, -EAFNOSUPPORT)) {
+                                /* The address or the address family is not available, e.g. because
+                                 * 127.0.0.1 was removed from the loopback interface, or IPv6 is disabled.
+                                 * Provide the stub over the other address family only. */
+                                log_warning_errno(r,
+                                                  "Failed to listen on %s: %m\n"
+                                                  "Not providing the local DNS stub over %s.",
+                                                  busy_socket, af_to_ipv4_ipv6(s->family));
+                                manager_dns_stub_stop_family(m, s->family);
+                                *skip = true;
+                                continue;
                         }
+
+                        if (IN_SET(r, -EADDRINUSE, -EPERM) && s->family == AF_INET) {
+                                log_warning_errno(r,
+                                                  r == -EADDRINUSE ? "Another process is already listening on %s.\n"
+                                                  "Turning off local DNS stub support." :
+                                                  "Failed to listen on %s: %m.\n"
+                                                  "Turning off local DNS stub support.",
+                                                  busy_socket);
+                                manager_dns_stub_stop(m);
+                                break;
+                        }
+
+                        /* Problems with the IPv6 stub must not take away the IPv4 stub, and the other way
+                         * round for unexpected errors. Only fail below if no stub socket is left at all. */
+                        if (IN_SET(r, -EADDRINUSE, -EPERM))
+                                log_warning_errno(r,
+                                                  r == -EADDRINUSE ? "Another process is already listening on %s.\n"
+                                                  "Turning off local DNS stub support over IPv6." :
+                                                  "Failed to listen on %s: %m.\n"
+                                                  "Turning off local DNS stub support over IPv6.",
+                                                  busy_socket);
+                        else {
+                                log_warning_errno(r, "Failed to listen on %s: %m", busy_socket);
+                                if (unexpected_r == 0)
+                                        unexpected_r = r;
+                        }
+
+                        manager_dns_stub_stop_family(m, s->family);
+                        *skip = true;
                 }
+
+                if (unexpected_r < 0 && !manager_dns_stub_is_listening(m))
+                        return log_error_errno(unexpected_r, "Failed to listen on any local DNS stub socket: %m");
         }
 
         if (!ordered_set_isempty(m->dns_extra_stub_listeners)) {
@@ -1493,10 +1645,8 @@ int manager_dns_stub_start(Manager *m) {
 void manager_dns_stub_stop(Manager *m) {
         assert(m);
 
-        m->dns_stub_udp_event_source = sd_event_source_disable_unref(m->dns_stub_udp_event_source);
-        m->dns_stub_tcp_event_source = sd_event_source_disable_unref(m->dns_stub_tcp_event_source);
-        m->dns_proxy_stub_udp_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_udp_event_source);
-        m->dns_proxy_stub_tcp_event_source = sd_event_source_disable_unref(m->dns_proxy_stub_tcp_event_source);
+        manager_dns_stub_stop_family(m, AF_INET);
+        manager_dns_stub_stop_family(m, AF_INET6);
 }
 
 static const char* const dns_stub_listener_mode_table[_DNS_STUB_LISTENER_MODE_MAX] = {
