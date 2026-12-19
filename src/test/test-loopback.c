@@ -37,8 +37,9 @@ TEST_RET(loopback_setup) {
         ASSERT_OK_ERRNO(system("ip -4 route show table local"));
 
 #if ENABLE_RESOLVE
-        log_info("> ipv6 DNS stub route");
-        ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table local type local dev lo | grep -q '^local fc53:5353::5353 '"));
+        log_info("> ipv6 DNS stub routes");
+        ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table local type local dev lo | grep '^local fc53:5353::5353 ' >/dev/null"));
+        ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table local type local dev lo | grep '^local fc53:5353::5354 ' >/dev/null"));
 #endif
 
         return EXIT_SUCCESS;

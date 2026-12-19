@@ -15,6 +15,10 @@
  * DNS servers that bind every local address from claiming it. */
 #define IN6ADDR_DNS_STUB_INIT { { { 0xfc,0x53,0x53,0x53, 0,0,0,0, 0,0,0,0, 0,0,0x53,0x53 } } }
 
+/* fc53:5353::5354 (The IPv6 address we listen on in "proxy" mode only, the counterpart of 127.0.0.54). It is
+ * routed to the loopback interface in the same way. */
+#define IN6ADDR_DNS_PROXY_STUB_INIT { { { 0xfc,0x53,0x53,0x53, 0,0,0,0, 0,0,0,0, 0,0,0x53,0x54 } } }
+
 /* 127.0.0.2 is an address we always map to the local hostname. This is different from 127.0.0.1 which maps to "localhost" */
 #define INADDR_LOCALADDRESS ((in_addr_t) 0x7f000002U)
 

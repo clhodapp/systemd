@@ -137,16 +137,17 @@ static int add_ipv6_address(sd_netlink *rtnl, struct state *s) {
 }
 
 #if ENABLE_RESOLVE
-static int add_ipv6_dns_stub_route(sd_netlink *rtnl, struct state *s) {
+static int add_ipv6_dns_stub_route(sd_netlink *rtnl, struct state *s, const struct in6_addr *address) {
         _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *req = NULL;
         int r;
 
         assert(rtnl);
         assert(s);
+        assert(address);
 
-        /* Route the IPv6 DNS stub address to the loopback interface without assigning it, the way
-         * 127.0.0.53 is covered by the 127.0.0.0/8 local route. systemd-resolved binds it with
-         * IP_FREEBIND. */
+        /* Route an IPv6 DNS stub address to the loopback interface without assigning it, the way
+         * 127.0.0.53 and 127.0.0.54 are covered by the 127.0.0.0/8 local route. systemd-resolved binds
+         * it with IP_FREEBIND. */
 
         r = sd_rtnl_message_new_route(rtnl, &req, RTM_NEWROUTE, AF_INET6, RTPROT_BOOT);
         if (r < 0)
@@ -168,7 +169,7 @@ static int add_ipv6_dns_stub_route(sd_netlink *rtnl, struct state *s) {
         if (r < 0)
                 return r;
 
-        r = sd_netlink_message_append_in6_addr(req, RTA_DST, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT);
+        r = sd_netlink_message_append_in6_addr(req, RTA_DST, address);
         if (r < 0)
                 return r;
 
@@ -219,6 +220,10 @@ int loopback_setup(void) {
                 .error_message = "Failed to add route for IPv6 DNS stub address to loopback interface",
                 .success_message = "Successfully added route for IPv6 DNS stub address to loopback interface",
                 .eexist_message = "Route for IPv6 DNS stub address has already been added to loopback interface",
+        }, state_proxy_stub = {
+                .error_message = "Failed to add route for IPv6 DNS proxy stub address to loopback interface",
+                .success_message = "Successfully added route for IPv6 DNS proxy stub address to loopback interface",
+                .eexist_message = "Route for IPv6 DNS proxy stub address has already been added to loopback interface",
         }, state_up = {
                 .error_message = "Failed to bring loopback interface up",
                 .success_message = "Successfully brought loopback interface up",
@@ -252,12 +257,16 @@ int loopback_setup(void) {
 #if ENABLE_RESOLVE
         /* Must be enqueued after the interface start request: the kernel refuses to add a route to an
          * interface that is down, and processes the requests in order. */
-        r = add_ipv6_dns_stub_route(rtnl, &state_stub);
+        r = add_ipv6_dns_stub_route(rtnl, &state_stub, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT);
         if (r < 0)
                 return log_warning_errno(r, "Failed to enqueue IPv6 DNS stub route add request, ignoring: %m");
+
+        r = add_ipv6_dns_stub_route(rtnl, &state_proxy_stub, &(struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to enqueue IPv6 DNS proxy stub route add request, ignoring: %m");
 #endif
 
-        while (state_4.n_messages + state_6.n_messages + state_stub.n_messages + state_up.n_messages > 0) {
+        while (state_4.n_messages + state_6.n_messages + state_stub.n_messages + state_proxy_stub.n_messages + state_up.n_messages > 0) {
                 r = sd_netlink_wait(rtnl, LOOPBACK_SETUP_TIMEOUT_USEC);
                 if (r < 0)
                         return log_warning_errno(r, "Failed to wait for netlink event, ignoring: %m");
