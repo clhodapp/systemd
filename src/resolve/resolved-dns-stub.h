@@ -13,6 +13,25 @@ typedef enum DnsStubListenerMode {
         _DNS_STUB_LISTENER_MODE_INVALID = -EINVAL,
 } DnsStubListenerMode;
 
+typedef enum DnsStubListenerFamily {
+        DNS_STUB_LISTENER_FAMILY_IPV4,  /* 127.0.0.53 and 127.0.0.54 */
+        DNS_STUB_LISTENER_FAMILY_IPV6,  /* fc53:5353::5353 and fc53:5353::5354 */
+        DNS_STUB_LISTENER_FAMILY_BOTH,
+        _DNS_STUB_LISTENER_FAMILY_MAX,
+        _DNS_STUB_LISTENER_FAMILY_INVALID = -EINVAL,
+} DnsStubListenerFamily;
+
+static inline bool dns_stub_listener_family_includes(DnsStubListenerFamily f, int family) {
+        switch (family) {
+        case AF_INET:
+                return IN_SET(f, DNS_STUB_LISTENER_FAMILY_IPV4, DNS_STUB_LISTENER_FAMILY_BOTH);
+        case AF_INET6:
+                return IN_SET(f, DNS_STUB_LISTENER_FAMILY_IPV6, DNS_STUB_LISTENER_FAMILY_BOTH);
+        default:
+                return false;
+        }
+}
+
 typedef struct DnsStubListenerExtra {
         Manager *manager;
 
@@ -40,7 +59,6 @@ static inline uint16_t dns_stub_listener_extra_port(DnsStubListenerExtra *p) {
 
 void manager_dns_stub_stop(Manager *m);
 int manager_dns_stub_start(Manager *m);
-
 /* Only for test-dns-stub */
 int dns_stub_patch_bypass_reply_packet(
                 DnsPacket **ret,
@@ -50,3 +68,4 @@ int dns_stub_patch_bypass_reply_packet(
                 bool authenticated);
 
 DECLARE_STRING_TABLE_LOOKUP(dns_stub_listener_mode, DnsStubListenerMode);
+DECLARE_STRING_TABLE_LOOKUP(dns_stub_listener_family, DnsStubListenerFamily);

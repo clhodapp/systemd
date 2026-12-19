@@ -363,32 +363,48 @@ static int synthesize_gateway_rr(
 static int synthesize_dns_stub_rr(
                 Manager *m,
                 const DnsResourceKey *key,
-                in_addr_t addr,
+                bool proxy,
                 DnsAnswer **answer) {
 
-        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
         int r;
 
         assert(m);
         assert(key);
         assert(answer);
 
-        if (!IN_SET(key->type, DNS_TYPE_A, DNS_TYPE_ANY))
-                return 1; /* we still consider ourselves the owner of this name */
+        /* If no address of the requested type exists we still consider ourselves the owner of this name */
 
-        r = dns_answer_reserve(answer, 1);
+        r = dns_answer_reserve(answer, 2);
         if (r < 0)
                 return r;
 
-        rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_A, dns_resource_key_name(key));
-        if (!rr)
-                return -ENOMEM;
+        if (IN_SET(key->type, DNS_TYPE_A, DNS_TYPE_ANY)) {
+                _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
 
-        rr->a.in_addr.s_addr = htobe32(addr);
+                rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_A, dns_resource_key_name(key));
+                if (!rr)
+                        return -ENOMEM;
 
-        r = dns_answer_add(*answer, rr, LOOPBACK_IFINDEX, DNS_ANSWER_AUTHENTICATED, /* rrsig= */ NULL);
-        if (r < 0)
-                return r;
+                rr->a.in_addr.s_addr = htobe32(proxy ? INADDR_DNS_PROXY_STUB : INADDR_DNS_STUB);
+
+                r = dns_answer_add(*answer, rr, LOOPBACK_IFINDEX, DNS_ANSWER_AUTHENTICATED, /* rrsig= */ NULL);
+                if (r < 0)
+                        return r;
+        }
+
+        if (IN_SET(key->type, DNS_TYPE_AAAA, DNS_TYPE_ANY)) {
+                _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+
+                rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_AAAA, dns_resource_key_name(key));
+                if (!rr)
+                        return -ENOMEM;
+
+                rr->aaaa.in6_addr = proxy ? (struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT : (struct in6_addr) IN6ADDR_DNS_STUB_INIT;
+
+                r = dns_answer_add(*answer, rr, LOOPBACK_IFINDEX, DNS_ANSWER_AUTHENTICATED, /* rrsig= */ NULL);
+                if (r < 0)
+                        return r;
+        }
 
         return 1;
 }
@@ -404,6 +420,29 @@ static int synthesize_dns_stub_ptr(
         assert(m);
         assert(address);
         assert(answer);
+
+        if (af == AF_INET6) {
+                const char *reverse, *name;
+
+                if (in6_addr_equal(&address->in6, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT)) {
+                        reverse = DNS_STUB_IPV6_REVERSE_NAME;
+                        name = "_localdnsstub";
+                } else if (in6_addr_equal(&address->in6, &(const struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT)) {
+                        reverse = DNS_PROXY_STUB_IPV6_REVERSE_NAME;
+                        name = "_localdnsproxy";
+                } else
+                        return 0;
+
+                r = dns_answer_reserve(answer, 1);
+                if (r < 0)
+                        return r;
+
+                r = answer_add_ptr(answer, reverse, name, LOOPBACK_IFINDEX, DNS_ANSWER_AUTHENTICATED);
+                if (r < 0)
+                        return r;
+
+                return 1;
+        }
 
         if (af != AF_INET)
                 return 0;
@@ -529,13 +568,13 @@ int dns_synthesize_answer(
 
                 } else if (is_dns_stub_hostname(name)) {
 
-                        r = synthesize_dns_stub_rr(m, key, INADDR_DNS_STUB, &answer);
+                        r = synthesize_dns_stub_rr(m, key, /* proxy= */ false, &answer);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to synthesize local DNS stub RRs: %m");
 
                 } else if (is_dns_proxy_stub_hostname(name)) {
 
-                        r = synthesize_dns_stub_rr(m, key, INADDR_DNS_PROXY_STUB, &answer);
+                        r = synthesize_dns_stub_rr(m, key, /* proxy= */ true, &answer);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to synthesize local DNS stub RRs: %m");
 

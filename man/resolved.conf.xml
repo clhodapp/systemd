@@ -329,14 +329,40 @@
         <literal>tcp</literal>. If <literal>udp</literal>, a DNS stub resolver will listen for UDP requests
         on addresses 127.0.0.53 and 127.0.0.54, port 53. If <literal>tcp</literal>, the stub will listen for
         TCP requests on the same addresses and port. If <literal>yes</literal> (the default), the stub listens
-        for both UDP and TCP requests. If <literal>no</literal>, the stub listener is disabled.</para>
+        for both UDP and TCP requests. If <literal>no</literal>, the stub listener is disabled. Which
+        addresses are used is selected with <varname>DNSStubListenerFamily=</varname>, see below.</para>
 
         <xi:include href="systemd-resolved.service.xml" xpointer="proxy-stub" />
 
-        <para>Note that the DNS stub listener is turned off implicitly when its listening address and port are already
-        in use.</para>
+        <para>Note that the DNS stub listener is turned off implicitly when one of its listening addresses and
+        port is already in use.</para>
 
         <xi:include href="version-info.xml" xpointer="v232"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>DNSStubListenerFamily=</varname></term>
+        <listitem><para>Takes one of <literal>ipv4</literal>, <literal>ipv6</literal> and
+        <literal>both</literal>, and selects the addresses the DNS stub listener configured with
+        <varname>DNSStubListener=</varname> uses. If <literal>ipv4</literal> (the default), the stub listens on
+        127.0.0.53 and 127.0.0.54. If <literal>ipv6</literal>, it listens on fc53:5353::5353 and
+        fc53:5353::5354 instead, and if <literal>both</literal>, on all four addresses. The selected full
+        stub addresses, i.e. 127.0.0.53 and fc53:5353::5353, are listed in
+        <filename>/run/systemd/resolve/stub-resolv.conf</filename>.</para>
+
+        <para>Note that some container managers recognize <filename>/etc/resolv.conf</filename> as provided
+        by <command>systemd-resolved</command> only if it lists 127.0.0.53 as the only DNS server. With
+        <literal>ipv6</literal> or <literal>both</literal>, they may write other DNS servers, or the IPv6 stub
+        address, which is unreachable there, into the <filename>/etc/resolv.conf</filename> of containers that
+        do not share the host's network namespace.</para>
+
+        <para>If listening on one of the selected addresses fails for a reason other than the address and
+        port already being in use (see above), for example because IPv6 is disabled,
+        <command>systemd-resolved</command> fails to start. See
+        <citerefentry><refentrytitle>systemd-resolved.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        for details about the IPv6 addresses.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
       </varlistentry>
 
       <varlistentry>

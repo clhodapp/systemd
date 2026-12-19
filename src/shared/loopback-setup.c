@@ -8,6 +8,7 @@
 #include "log.h"
 #include "loopback-setup.h"
 #include "missing-network.h"
+#include "resolve-util.h"
 #include "time-util.h"
 
 #define LOOPBACK_SETUP_TIMEOUT_USEC (5 * USEC_PER_SEC)
@@ -135,6 +136,63 @@ static int add_ipv6_address(sd_netlink *rtnl, struct state *s) {
         return 0;
 }
 
+#if ENABLE_RESOLVE
+static int add_ipv6_dns_stub_route(sd_netlink *rtnl, struct state *s, const struct in6_addr *address) {
+        _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *req = NULL;
+        int r;
+
+        assert(rtnl);
+        assert(s);
+        assert(address);
+
+        /* Route an IPv6 DNS stub address to the loopback interface without assigning it, the way
+         * 127.0.0.53 and 127.0.0.54 are covered by the 127.0.0.0/8 local route. systemd-resolved binds
+         * it with IP_FREEBIND. */
+
+        r = sd_rtnl_message_new_route(rtnl, &req, RTM_NEWROUTE, AF_INET6, RTPROT_BOOT);
+        if (r < 0)
+                return r;
+
+        r = sd_rtnl_message_route_set_type(req, RTN_LOCAL);
+        if (r < 0)
+                return r;
+
+        r = sd_rtnl_message_route_set_table(req, RT_TABLE_LOCAL);
+        if (r < 0)
+                return r;
+
+        r = sd_rtnl_message_route_set_scope(req, RT_SCOPE_HOST);
+        if (r < 0)
+                return r;
+
+        r = sd_rtnl_message_route_set_dst_prefixlen(req, 128);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_in6_addr(req, RTA_DST, address);
+        if (r < 0)
+                return r;
+
+        /* Make clients use ::1 as the source address, like they use 127.0.0.1 to reach 127.0.0.53.
+         * systemd-resolved binds its sockets to the loopback interface, and its replies to any other
+         * local address, e.g. a global address of another interface, could not leave through it. */
+        r = sd_netlink_message_append_in6_addr(req, RTA_PREFSRC, &in6addr_loopback);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_message_append_u32(req, RTA_OIF, LOOPBACK_IFINDEX);
+        if (r < 0)
+                return r;
+
+        r = sd_netlink_call_async(rtnl, /* ret_slot= */ NULL, req, generic_handler, /* destroy_callback= */ NULL, s, USEC_INFINITY, "systemd-loopback-ipv6-dns-stub");
+        if (r < 0)
+                return r;
+
+        s->n_messages++;
+        return 0;
+}
+#endif
+
 static int check_loopback(sd_netlink *rtnl) {
         _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *req = NULL, *reply = NULL;
         unsigned flags;
@@ -165,6 +223,14 @@ int loopback_setup(void) {
                 .error_message = "Failed to add address ::1 to loopback interface",
                 .success_message = "Successfully added address ::1 to loopback interface",
                 .eexist_message = "::1 has already been added to loopback interface",
+        }, state_stub = {
+                .error_message = "Failed to add route for IPv6 DNS stub address to loopback interface",
+                .success_message = "Successfully added route for IPv6 DNS stub address to loopback interface",
+                .eexist_message = "Route for IPv6 DNS stub address has already been added to loopback interface",
+        }, state_proxy_stub = {
+                .error_message = "Failed to add route for IPv6 DNS proxy stub address to loopback interface",
+                .success_message = "Successfully added route for IPv6 DNS proxy stub address to loopback interface",
+                .eexist_message = "Route for IPv6 DNS proxy stub address has already been added to loopback interface",
         }, state_up = {
                 .error_message = "Failed to bring loopback interface up",
                 .success_message = "Successfully brought loopback interface up",
@@ -195,7 +261,19 @@ int loopback_setup(void) {
         if (r < 0)
                 return log_warning_errno(r, "Failed to enqueue loopback interface start request, ignoring: %m");
 
-        while (state_4.n_messages + state_6.n_messages + state_up.n_messages > 0) {
+#if ENABLE_RESOLVE
+        /* Must be enqueued after the interface start request: the kernel refuses to add a route to an
+         * interface that is down, and processes the requests in order. */
+        r = add_ipv6_dns_stub_route(rtnl, &state_stub, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to enqueue IPv6 DNS stub route add request, ignoring: %m");
+
+        r = add_ipv6_dns_stub_route(rtnl, &state_proxy_stub, &(struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to enqueue IPv6 DNS proxy stub route add request, ignoring: %m");
+#endif
+
+        while (state_4.n_messages + state_6.n_messages + state_stub.n_messages + state_proxy_stub.n_messages + state_up.n_messages > 0) {
                 r = sd_netlink_wait(rtnl, LOOPBACK_SETUP_TIMEOUT_USEC);
                 if (r < 0)
                         return log_warning_errno(r, "Failed to wait for netlink event, ignoring: %m");

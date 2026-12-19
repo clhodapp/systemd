@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MIT-0
+#
+# This example config file is installed as part of systemd.
+# It may be freely copied and edited (following the MIT No Attribution license).
+#
+# To use the file, one of the following methods may be used:
+# 1. add a symlink from /etc/systemd/network to the current location of this file,
+# 2. copy the file into /etc/systemd/network or one of the other paths checked
+#    by systemd-networkd and edit it there.
+# This file should not be edited in place, because it'll be overwritten on upgrades.
+
+# Restore the routes for the IPv6 DNS stub and proxy stub addresses of
+# systemd-resolved when the loopback interface comes back up. The routes are
+# added once at boot, and the kernel removes them when the loopback interface
+# is taken down.
+[Match]
+Name=lo
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+# Leave other addresses and routes on the loopback interface alone.
+KeepConfiguration=yes
+
+[Route]
+Type=local
+Destination=fc53:5353::5353/128
+PreferredSource=::1
+Protocol=boot
+
+[Route]
+Type=local
+Destination=fc53:5353::5354/128
+PreferredSource=::1
+Protocol=boot

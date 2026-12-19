@@ -2448,6 +2448,68 @@ manual_testcase_03_register_service
 setup
 
 # Run tests
+testcase_stub_listener_family() {
+    # shellcheck disable=SC2317,SC2329
+    cleanup() {
+        rm -f /run/systemd/resolved.conf.d/90-stub-family.conf
+        restart_resolved
+    }
+    trap cleanup RETURN ERR
+
+    # The service manager routes the IPv6 stub addresses to the loopback interface, with ::1 as the
+    # preferred source, but does not assign them
+    run ip -6 route show table local dev lo proto boot type local
+    grep -qF 'fc53:5353::5353 src ::1' "$RUN_OUT"
+    grep -qF 'fc53:5353::5354 src ::1' "$RUN_OUT"
+    run ip -6 address show dev lo
+    (! grep -qF 'fc53:5353' "$RUN_OUT")
+
+    # By default only the IPv4 stub addresses are used
+    run busctl get-property org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager DNSStubListenerFamily
+    grep -qF '"ipv4"' "$RUN_OUT"
+    run grep '^nameserver' /run/systemd/resolve/stub-resolv.conf
+    test "$(cat "$RUN_OUT")" == "nameserver 127.0.0.53"
+    run ss -6nlH 'sport = :53'
+    (! grep -qF 'fc53:5353' "$RUN_OUT")
+
+    mkdir -p /run/systemd/resolved.conf.d
+    for family in both ipv6; do
+        {
+            echo "[Resolve]"
+            echo "DNSStubListenerFamily=$family"
+        } >/run/systemd/resolved.conf.d/90-stub-family.conf
+        systemctl reload systemd-resolved.service
+
+        run busctl get-property org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager DNSStubListenerFamily
+        grep -qF "\"$family\"" "$RUN_OUT"
+
+        run grep '^nameserver' /run/systemd/resolve/stub-resolv.conf
+        grep -qxF 'nameserver fc53:5353::5353' "$RUN_OUT"
+        if [[ "$family" == both ]]; then
+            grep -qxF 'nameserver 127.0.0.53' "$RUN_OUT"
+        else
+            (! grep -qF '127.0.0.53' "$RUN_OUT")
+        fi
+
+        # Both IPv6 sockets are bound to the loopback interface
+        run ss -6nlH 'sport = :53'
+        grep -qF '[fc53:5353::5353]%lo:53' "$RUN_OUT"
+        grep -qF '[fc53:5353::5354]%lo:53' "$RUN_OUT"
+
+        assert_in 'fc53:5353::5353' "$(dig @fc53:5353::5353 +short _localdnsstub AAAA)"
+        assert_in 'fc53:5353::5353' "$(dig @fc53:5353::5353 +tcp +short _localdnsstub AAAA)"
+        assert_in 'fc53:5353::5354' "$(dig @fc53:5353::5353 +short _localdnsproxy AAAA)"
+        assert_in '_localdnsstub' "$(dig @fc53:5353::5353 +short -x fc53:5353::5353)"
+        assert_in '_localdnsproxy' "$(dig @fc53:5353::5353 +short -x fc53:5353::5354)"
+        assert_in '::1' "$(dig @fc53:5353::5354 +short localhost AAAA)"
+        assert_in '::1' "$(dig @fc53:5353::5354 +tcp +short localhost AAAA)"
+        assert_in 'fc53:5353::5353' "$(resolvectl query _localdnsstub)"
+
+        # Clients that only use IPv6 for DNS find the stub through /etc/resolv.conf
+        assert_in 'fc53:5353::5353' "$(dig -6 +short _localdnsstub AAAA)"
+    done
+}
+
 run_testcases
 
 touch /testok

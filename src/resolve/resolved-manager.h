@@ -28,6 +28,7 @@ typedef struct Manager {
         unsigned cache_max[_DNS_PROTOCOL_MAX];
         bool cache_from_localhost;
         DnsStubListenerMode dns_stub_listener_mode;
+        DnsStubListenerFamily dns_stub_listener_family;
         usec_t stale_retention_usec;
 
 #if ENABLE_DNS_OVER_TLS
@@ -142,6 +143,14 @@ typedef struct Manager {
         /* Local DNS proxy stub on 127.0.0.54:53 */
         sd_event_source *dns_proxy_stub_udp_event_source;
         sd_event_source *dns_proxy_stub_tcp_event_source;
+
+        /* Local DNS stub on [fc53:5353::5353]:53 */
+        sd_event_source *dns_stub_udp6_event_source;
+        sd_event_source *dns_stub_tcp6_event_source;
+
+        /* Local DNS proxy stub on [fc53:5353::5354]:53 */
+        sd_event_source *dns_proxy_stub_udp6_event_source;
+        sd_event_source *dns_proxy_stub_tcp6_event_source;
 
         Hashmap *polkit_registry;
 

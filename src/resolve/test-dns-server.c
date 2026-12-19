@@ -2,6 +2,8 @@
 
 #include "sd-event.h"
 
+#include "in-addr-util.h"
+#include "resolve-util.h"
 #include "resolved-dns-server.h"
 #include "resolved-dns-transport-dns.h"
 #include "resolved-manager.h"
@@ -133,6 +135,30 @@ TEST(dns_server_grace_period_restarts_on_rcode_downgrade) {
         assert_level(s->possible_feature_level, level_edns0);
         assert_level(s->verified_feature_level, level_edns0);
         ASSERT_GE(s->verified_usec, now_usec);
+}
+
+static bool address_valid(int family, const char *s) {
+        union in_addr_union a;
+
+        ASSERT_OK(in_addr_from_string(family, s, &a));
+        return dns_server_address_valid(family, &a);
+}
+
+TEST(dns_server_address_valid_refuses_stub_addresses) {
+        /* Our own stub addresses must never be used as upstream servers, so that we don't query
+         * ourselves. */
+        ASSERT_FALSE(address_valid(AF_INET, "0.0.0.0"));
+        ASSERT_FALSE(address_valid(AF_INET, "127.0.0.53"));
+        ASSERT_FALSE(address_valid(AF_INET, "127.0.0.54"));
+        ASSERT_FALSE(address_valid(AF_INET6, "::"));
+        ASSERT_FALSE(address_valid(AF_INET6, "fc53:5353::5353"));
+        ASSERT_FALSE(address_valid(AF_INET6, "fc53:5353::5354"));
+
+        ASSERT_TRUE(address_valid(AF_INET, "127.0.0.1"));
+        ASSERT_TRUE(address_valid(AF_INET, "192.0.2.1"));
+        ASSERT_TRUE(address_valid(AF_INET6, "::1"));
+        ASSERT_TRUE(address_valid(AF_INET6, "fc53:5353::5355"));
+        ASSERT_TRUE(address_valid(AF_INET6, "2001:db8::1"));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

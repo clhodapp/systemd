@@ -40,6 +40,7 @@
 #MulticastDNSCacheSize=4096
 #LLMNRCacheSize=4096
 #DNSStubListener=yes
+#DNSStubListenerFamily=ipv4
 #DNSStubListenerExtra=
 #ReadEtcHosts=yes
 #ReadStaticRecords=yes

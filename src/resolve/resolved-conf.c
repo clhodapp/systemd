@@ -18,6 +18,7 @@
 #include "string-util.h"
 
 DEFINE_CONFIG_PARSE_ENUM(config_parse_dns_stub_listener_mode, dns_stub_listener_mode, DnsStubListenerMode);
+DEFINE_CONFIG_PARSE_ENUM(config_parse_dns_stub_listener_family, dns_stub_listener_family, DnsStubListenerFamily);
 
 int config_parse_dns_servers(
                 const char *unit,

@@ -32,12 +32,18 @@ DEFINE_STRING_TABLE_LOOKUP_WITH_BOOLEAN(dns_over_tls_mode, DnsOverTlsMode, DNS_O
 
 bool dns_server_address_valid(int family, const union in_addr_union *sa) {
 
-        /* Refuses the 0 IP addresses as well as 127.0.0.53/127.0.0.54 (which is our own DNS stub) */
+        /* Refuses the 0 IP addresses as well as 127.0.0.53/127.0.0.54 and fc53:5353::5353/fc53:5353::5354
+         * (which are our own DNS stub) */
 
         if (!in_addr_is_set(family, sa))
                 return false;
 
         if (family == AF_INET && IN_SET(be32toh(sa->in.s_addr), INADDR_DNS_STUB, INADDR_DNS_PROXY_STUB))
+                return false;
+
+        if (family == AF_INET6 &&
+            (in6_addr_equal(&sa->in6, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT) ||
+             in6_addr_equal(&sa->in6, &(const struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT)))
                 return false;
 
         return true;

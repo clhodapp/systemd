@@ -648,6 +648,7 @@ static void manager_set_defaults(Manager *m) {
         m->dns_over_tls_mode = DEFAULT_DNS_OVER_TLS_MODE;
         m->enable_cache = DNS_CACHE_MODE_YES;
         m->dns_stub_listener_mode = DNS_STUB_LISTENER_YES;
+        m->dns_stub_listener_family = DNS_STUB_LISTENER_FAMILY_IPV4;
         m->read_etc_hosts = true;
         m->read_static_records = true;
         m->resolve_unicast_single_label = false;
@@ -725,6 +726,10 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         r = manager_dns_stub_start(m);
         if (r < 0)
                 return sd_event_exit(sd_event_source_get_event(s), r);
+
+        /* The stub resolv.conf lists the stub addresses selected with DNSStubListenerFamily=, which might
+         * have changed */
+        (void) manager_write_resolv_conf(m);
 
         (void) sd_notify(/* unset_environment= */ false, NOTIFY_READY_MESSAGE);
         return 0;
@@ -2051,6 +2056,12 @@ bool manager_server_is_stub(Manager *m, DnsServer *s) {
          * extra careful, and check here again */
         if (s->family == AF_INET &&
             s->address.in.s_addr == htobe32(INADDR_DNS_STUB) &&
+            dns_server_port(s) == 53)
+                return true;
+
+        if (s->family == AF_INET6 &&
+            (in6_addr_equal(&s->address.in6, &(const struct in6_addr) IN6ADDR_DNS_STUB_INIT) ||
+             in6_addr_equal(&s->address.in6, &(const struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT)) &&
             dns_server_port(s) == 53)
                 return true;
 

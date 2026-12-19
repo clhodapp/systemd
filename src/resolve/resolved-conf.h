@@ -19,6 +19,7 @@ const struct ConfigPerfItem* resolved_gperf_lookup(const char *str, GPERF_LEN_TY
 CONFIG_PARSER_PROTOTYPE(config_parse_dns_servers);
 CONFIG_PARSER_PROTOTYPE(config_parse_search_domains);
 CONFIG_PARSER_PROTOTYPE(config_parse_dns_stub_listener_mode);
+CONFIG_PARSER_PROTOTYPE(config_parse_dns_stub_listener_family);
 CONFIG_PARSER_PROTOTYPE(config_parse_dns_stub_listener_extra);
 CONFIG_PARSER_PROTOTYPE(config_parse_dns_cache_max);
 CONFIG_PARSER_PROTOTYPE(config_parse_record_types);
