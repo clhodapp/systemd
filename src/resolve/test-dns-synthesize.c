@@ -8,8 +8,10 @@
 #include "dns-rr.h"
 #include "in-addr-util.h"
 #include "resolve-util.h"
+#include "resolved-dns-stub.h"
 #include "resolved-dns-synthesize.h"
 #include "resolved-manager.h"
+#include "socket-util.h"
 #include "tests.h"
 
 /* ================================================================
@@ -327,8 +329,10 @@ TEST(dns_synthesize_answer_onion) {
         }
 }
 
-static void check_stub_aaaa(const char *name, const char *address) {
-        Manager manager = {};
+static void check_stub_aaaa(DnsStubListenerFamily family, const char *name, const char *address, bool expected) {
+        Manager manager = {
+                .dns_stub_listener_family = family,
+        };
         _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
         _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
         _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
@@ -349,12 +353,19 @@ static void check_stub_aaaa(const char *name, const char *address) {
         rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_AAAA, name);
         ASSERT_NOT_NULL(rr);
         rr->aaaa.in6_addr = a.in6;
-        ASSERT_TRUE(dns_answer_contains(answer, rr));
+        ASSERT_EQ(dns_answer_contains(answer, rr), expected);
 }
 
 TEST(dns_synthesize_answer_stub_aaaa) {
-        check_stub_aaaa("_localdnsstub", "fc53:5353::5353");
-        check_stub_aaaa("_localdnsproxy", "fc53:5353::5354");
+        /* The IPv6 stub addresses are only returned if they are selected */
+        check_stub_aaaa(DNS_STUB_LISTENER_FAMILY_IPV4, "_localdnsstub", "fc53:5353::5353", /* expected= */ false);
+        check_stub_aaaa(DNS_STUB_LISTENER_FAMILY_IPV4, "_localdnsproxy", "fc53:5353::5354", /* expected= */ false);
+
+        if (!socket_ipv6_is_enabled())
+                return (void) log_tests_skipped("IPv6 is disabled");
+
+        check_stub_aaaa(DNS_STUB_LISTENER_FAMILY_BOTH, "_localdnsstub", "fc53:5353::5353", /* expected= */ true);
+        check_stub_aaaa(DNS_STUB_LISTENER_FAMILY_IPV6, "_localdnsproxy", "fc53:5353::5354", /* expected= */ true);
 }
 
 static void check_stub_ptr6(const char *address, const char *name) {

@@ -372,13 +372,15 @@ static int synthesize_dns_stub_rr(
         assert(key);
         assert(answer);
 
-        /* If no address of the requested type exists we still consider ourselves the owner of this name */
+        /* Only return the addresses selected with DNSStubListenerFamily=. If no address of the requested
+         * type is selected we still consider ourselves the owner of this name. */
 
         r = dns_answer_reserve(answer, 2);
         if (r < 0)
                 return r;
 
-        if (IN_SET(key->type, DNS_TYPE_A, DNS_TYPE_ANY)) {
+        if (IN_SET(key->type, DNS_TYPE_A, DNS_TYPE_ANY) &&
+            dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET)) {
                 _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
 
                 rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_A, dns_resource_key_name(key));
@@ -392,7 +394,9 @@ static int synthesize_dns_stub_rr(
                         return r;
         }
 
-        if (IN_SET(key->type, DNS_TYPE_AAAA, DNS_TYPE_ANY)) {
+        if (IN_SET(key->type, DNS_TYPE_AAAA, DNS_TYPE_ANY) &&
+            dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET6) &&
+            socket_ipv6_is_enabled()) {
                 _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
 
                 rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_AAAA, dns_resource_key_name(key));
