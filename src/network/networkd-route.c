@@ -24,6 +24,7 @@
 #include "networkd-route-util.h"
 #include "ordered-set.h"
 #include "parse-util.h"
+#include "resolve-util.h"
 #include "set.h"
 #include "siphash24.h"
 #include "string-util.h"
@@ -1419,6 +1420,16 @@ static bool route_by_kernel(const Route *route) {
             route->family == AF_INET6 &&
             route->dst_prefixlen == 8 &&
             in6_addr_equal(&route->dst.in6, & (struct in6_addr) {{{ 0xff,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0 }}}))
+                return true;
+
+        /* loopback_setup() routes the IPv6 DNS stub address to the loopback interface with RTPROT_BOOT.
+         * It is part of the loopback interface setup, like ::1, so do not touch it either. */
+        if (route->protocol == RTPROT_BOOT &&
+            route->family == AF_INET6 &&
+            route->type == RTN_LOCAL &&
+            route->table == RT_TABLE_LOCAL &&
+            route->dst_prefixlen == 128 &&
+            in6_addr_equal(&route->dst.in6, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT))
                 return true;
 
         return false;
