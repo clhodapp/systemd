@@ -432,10 +432,10 @@ search foobar.com barbar.com
       recommended.</para></listitem>
 
       <listitem><para>A static file <filename>/usr/lib/systemd/resolv.conf</filename> is provided that lists
-      the 127.0.0.53 DNS stub (see above) as only DNS server. This file may be symlinked from
+      the 127.0.0.53 DNS stub (see above) as only DNS server, regardless of
+      <varname>DNSStubListenerFamily=</varname>. This file may be symlinked from
       <filename>/etc/resolv.conf</filename> in order to connect all local clients that bypass local DNS APIs
-      to <command>systemd-resolved</command>. This file does not contain any search domains, and does not
-      list the IPv6 stub address, so it is not suitable for <varname>DNSStubListenerFamily=ipv6</varname>.
+      to <command>systemd-resolved</command>. This file does not contain any search domains.
       </para></listitem>
 
       <listitem><para><command>systemd-resolved</command> maintains the
