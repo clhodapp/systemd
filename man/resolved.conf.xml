@@ -350,12 +350,10 @@
         stub addresses, i.e. 127.0.0.53 and fc53:5353::5353, are listed in
         <filename>/run/systemd/resolve/stub-resolv.conf</filename>.</para>
 
-        <para><literal>ipv6</literal> is useful on hosts without IPv4 loopback address, and
-        <literal>both</literal> on hosts where clients that only use IPv6 for DNS (for example
-        <command>dig -6</command>) shall reach the stub. Note that some container managers recognize
-        <filename>/etc/resolv.conf</filename> as provided by <command>systemd-resolved</command> only if it
-        lists 127.0.0.53 as the only DNS server, and may hand containers that do not share the host's network
-        namespace other DNS servers, or the unreachable IPv6 stub address, otherwise.</para>
+        <para>Note that some container managers recognize <filename>/etc/resolv.conf</filename> as provided
+        by <command>systemd-resolved</command> only if it lists 127.0.0.53 as the only DNS server. With
+        <literal>ipv6</literal> or <literal>both</literal>, they may hand containers that do not share the
+        host's network namespace other DNS servers, or the unreachable IPv6 stub address.</para>
 
         <para>If listening on one of the selected addresses fails for a reason other than the address and
         port already being in use (see above), for example because IPv6 is disabled,
