@@ -28,10 +28,11 @@ int manager_check_resolv_conf(const Manager *m) {
 
         assert(m);
 
-        /* This warns only when our stub listener is disabled and /etc/resolv.conf is a symlink to
-         * PRIVATE_STATIC_RESOLV_CONF. */
+        /* This warns only when 127.0.0.53 is not served, i.e. our stub listener is disabled or does not use
+         * IPv4, and /etc/resolv.conf is a symlink to PRIVATE_STATIC_RESOLV_CONF, which lists 127.0.0.53. */
 
-        if (m->dns_stub_listener_mode != DNS_STUB_LISTENER_NO)
+        if (m->dns_stub_listener_mode != DNS_STUB_LISTENER_NO &&
+            dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET))
                 return 0;
 
         if (stat("/etc/resolv.conf", &st) < 0) {
@@ -45,8 +46,11 @@ int manager_check_resolv_conf(const Manager *m) {
         if (stat(PRIVATE_STATIC_RESOLV_CONF, &own) >= 0 &&
             stat_inode_same(&st, &own))
                 return log_warning_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                         m->dns_stub_listener_mode == DNS_STUB_LISTENER_NO ?
                                          "DNSStubListener= is disabled, but /etc/resolv.conf is a symlink to "
-                                         PRIVATE_STATIC_RESOLV_CONF " which expects DNSStubListener= to be enabled.");
+                                         PRIVATE_STATIC_RESOLV_CONF " which expects DNSStubListener= to be enabled." :
+                                         "DNSStubListenerFamily= does not include IPv4, but /etc/resolv.conf is a symlink to "
+                                         PRIVATE_STATIC_RESOLV_CONF " which only lists 127.0.0.53.");
 
         return 0;
 }

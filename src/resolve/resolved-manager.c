@@ -727,9 +727,7 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         if (r < 0)
                 return sd_event_exit(sd_event_source_get_event(s), r);
 
-        /* The stub resolv.conf lists the stub addresses selected with DNSStubListenerFamily=, which might
-         * have changed */
-        (void) manager_write_resolv_conf(m);
+        (void) manager_check_resolv_conf(m);
 
         (void) sd_notify(/* unset_environment= */ false, NOTIFY_READY_MESSAGE);
         return 0;
