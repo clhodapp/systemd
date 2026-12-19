@@ -2457,12 +2457,24 @@ testcase_stub_listener_family() {
     trap cleanup RETURN ERR
 
     # The service manager routes the IPv6 stub addresses to the loopback interface, with ::1 as the
-    # preferred source, but does not assign them
-    run ip -6 route show table local dev lo proto boot type local
+    # preferred source, but does not assign them, and adds rules that make them unreachable otherwise.
+    # Check this in a fresh network namespace, since earlier testcases toggle disable_ipv6, which removes
+    # the routes in this one.
+    run systemd-run --wait --pipe -p PrivateNetwork=yes ip -6 route show table local dev lo proto boot type local
     grep -qF 'fc53:5353::5353 src ::1' "$RUN_OUT"
     grep -qF 'fc53:5353::5354 src ::1' "$RUN_OUT"
-    run ip -6 address show dev lo
+    run systemd-run --wait --pipe -p PrivateNetwork=yes ip -6 address show dev lo
     (! grep -qF 'fc53:5353' "$RUN_OUT")
+    run systemd-run --wait --pipe -p PrivateNetwork=yes ip -6 rule show
+    grep -qF 'to fc53:5353::5353 unreachable' "$RUN_OUT"
+    grep -qF 'to fc53:5353::5354 unreachable' "$RUN_OUT"
+
+    # The rules stay in place when the routes are removed, so restoring the routes is enough here
+    run ip -6 rule show
+    grep -qF 'to fc53:5353::5353 unreachable' "$RUN_OUT"
+    grep -qF 'to fc53:5353::5354 unreachable' "$RUN_OUT"
+    ip -6 route replace local fc53:5353::5353/128 dev lo table local proto boot src ::1
+    ip -6 route replace local fc53:5353::5354/128 dev lo table local proto boot src ::1
 
     # By default only the IPv4 stub addresses are used
     run busctl get-property org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager DNSStubListenerFamily
@@ -2508,6 +2520,20 @@ testcase_stub_listener_family() {
         # Clients that only use IPv6 for DNS find the stub through /etc/resolv.conf
         assert_in 'fc53:5353::5353' "$(dig -6 +short _localdnsstub AAAA)"
     done
+
+    # While the route for fc53:5353::5353 is missing, the address is unreachable, and it is left out of
+    # stub-resolv.conf until the route is back
+    ip -6 route del local fc53:5353::5353/128 dev lo table local
+    timeout 10 bash -c 'while grep -qF fc53:5353::5353 /run/systemd/resolve/stub-resolv.conf; do sleep .5; done'
+    (! ip -6 route get fc53:5353::5353)
+    ip -6 route replace local fc53:5353::5353/128 dev lo table local proto boot src ::1
+    timeout 10 bash -c 'until grep -qF fc53:5353::5353 /run/systemd/resolve/stub-resolv.conf; do sleep .5; done'
+
+    # systemd-resolved refuses to listen on IPv6 stub addresses that are not routed to the local host
+    ip -6 route del local fc53:5353::5354/128 dev lo table local
+    (! systemctl restart systemd-resolved.service)
+    ip -6 route replace local fc53:5353::5354/128 dev lo table local proto boot src ::1
+    systemctl reset-failed systemd-resolved.service
 }
 
 run_testcases
