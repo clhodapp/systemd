@@ -9,9 +9,10 @@
 #    by systemd-networkd and edit it there.
 # This file should not be edited in place, because it'll be overwritten on upgrades.
 
-# Restore the route for the IPv6 DNS stub address of systemd-resolved when the
-# loopback interface comes back up. The route is added once at boot, and the
-# kernel removes it when the loopback interface is taken down.
+# Restore the routes for the IPv6 DNS stub and proxy stub addresses of
+# systemd-resolved when the loopback interface comes back up. The routes are
+# added once at boot, and the kernel removes them when the loopback interface
+# is taken down.
 [Match]
 Name=lo
 
@@ -25,4 +26,9 @@ KeepConfiguration=yes
 [Route]
 Type=local
 Destination=fc53:5353::5353/128
+Protocol=boot
+
+[Route]
+Type=local
+Destination=fc53:5353::5354/128
 Protocol=boot
