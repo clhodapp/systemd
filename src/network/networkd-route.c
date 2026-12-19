@@ -1424,14 +1424,13 @@ static bool route_by_kernel(const Route *route) {
 
         /* loopback_setup() routes the IPv6 DNS stub and proxy stub addresses to the loopback interface
          * with RTPROT_BOOT. They are part of the loopback interface setup, like ::1, so do not touch them
-         * either. */
+         * either. The table is not checked, since kernels without CONFIG_IPV6_MULTIPLE_TABLES keep local
+         * routes in the main table. */
         if (route->protocol == RTPROT_BOOT &&
             route->family == AF_INET6 &&
             route->type == RTN_LOCAL &&
-            route->table == RT_TABLE_LOCAL &&
             route->dst_prefixlen == 128 &&
-            (in6_addr_equal(&route->dst.in6, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT) ||
-             in6_addr_equal(&route->dst.in6, &(struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT)))
+            in6_addr_is_dns_stub(&route->dst.in6))
                 return true;
 
         return false;
