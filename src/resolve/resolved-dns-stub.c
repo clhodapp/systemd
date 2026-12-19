@@ -5,7 +5,6 @@
 #include "sd-event.h"
 #include "sd-id128.h"
 
-#include "af-list.h"
 #include "alloc-util.h"
 #include "capability-util.h"
 #include "dns-answer.h"
@@ -1559,6 +1558,7 @@ int manager_dns_stub_start(Manager *m) {
                 FOREACH_ELEMENT(s, stub_sockets) {
                         _cleanup_free_ char *pretty = NULL, *busy_socket = NULL;
                         bool *skip = s->family == AF_INET ? &skip_ipv4 : &skip_ipv6;
+                        const char *family_name = s->family == AF_INET ? "IPv4" : "IPv6";
                         union in_addr_union a;
 
                         if (*skip)
@@ -1579,39 +1579,24 @@ int manager_dns_stub_start(Manager *m) {
                                      s->socket_type == SOCK_DGRAM ? "UDP" : "TCP", pretty) < 0)
                                 return log_oom();
 
-                        if (IN_SET(r, -EADDRNOTAVAIL, -EAFNOSUPPORT)) {
+                        /* Problems with the stub over one address family never take away the stub over
+                         * the other one. Only fail below if unexpected errors left no stub socket at all. */
+
+                        if (IN_SET(r, -EADDRNOTAVAIL, -EAFNOSUPPORT))
                                 /* The address or the address family is not available, e.g. because
-                                 * 127.0.0.1 was removed from the loopback interface, or IPv6 is disabled.
-                                 * Provide the stub over the other address family only. */
+                                 * 127.0.0.1 was removed from the loopback interface, or IPv6 is disabled. */
                                 log_warning_errno(r,
                                                   "Failed to listen on %s: %m\n"
                                                   "Not providing the local DNS stub over %s.",
-                                                  busy_socket, af_to_ipv4_ipv6(s->family));
-                                manager_dns_stub_stop_family(m, s->family);
-                                *skip = true;
-                                continue;
-                        }
-
-                        if (IN_SET(r, -EADDRINUSE, -EPERM) && s->family == AF_INET) {
+                                                  busy_socket, family_name);
+                        else if (IN_SET(r, -EADDRINUSE, -EPERM))
+                                /* Another DNS server uses the address, e.g. through a wildcard socket. */
                                 log_warning_errno(r,
                                                   r == -EADDRINUSE ? "Another process is already listening on %s.\n"
-                                                  "Turning off local DNS stub support." :
+                                                  "Turning off local DNS stub support over %s." :
                                                   "Failed to listen on %s: %m.\n"
-                                                  "Turning off local DNS stub support.",
-                                                  busy_socket);
-                                manager_dns_stub_stop(m);
-                                break;
-                        }
-
-                        /* Problems with the IPv6 stub must not take away the IPv4 stub, and the other way
-                         * round for unexpected errors. Only fail below if no stub socket is left at all. */
-                        if (IN_SET(r, -EADDRINUSE, -EPERM))
-                                log_warning_errno(r,
-                                                  r == -EADDRINUSE ? "Another process is already listening on %s.\n"
-                                                  "Turning off local DNS stub support over IPv6." :
-                                                  "Failed to listen on %s: %m.\n"
-                                                  "Turning off local DNS stub support over IPv6.",
-                                                  busy_socket);
+                                                  "Turning off local DNS stub support over %s.",
+                                                  busy_socket, family_name);
                         else {
                                 log_warning_errno(r, "Failed to listen on %s: %m", busy_socket);
                                 if (unexpected_r == 0)
@@ -1622,8 +1607,12 @@ int manager_dns_stub_start(Manager *m) {
                         *skip = true;
                 }
 
-                if (unexpected_r < 0 && !manager_dns_stub_is_listening(m))
-                        return log_error_errno(unexpected_r, "Failed to listen on any local DNS stub socket: %m");
+                if (!manager_dns_stub_is_listening(m)) {
+                        if (unexpected_r < 0)
+                                return log_error_errno(unexpected_r, "Failed to listen on any local DNS stub socket: %m");
+
+                        log_warning("Local DNS stub not available over any address family, turning off local DNS stub support.");
+                }
         }
 
         if (!ordered_set_isempty(m->dns_extra_stub_listeners)) {
