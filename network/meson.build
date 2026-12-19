@@ -28,6 +28,10 @@ if conf.get('ENABLE_NETWORKD') == 1
                 '80-wifi-station.network.example',
         )
 
+        if conf.get('ENABLE_RESOLVE') == 1
+                example_network_files += files('80-loopback-dns-stub.network.example')
+        endif
+
         install_data(
                 example_network_files,
                 install_dir : networkdir)
