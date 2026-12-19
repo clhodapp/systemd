@@ -357,9 +357,9 @@
         lists 127.0.0.53 as the only DNS server, and may hand containers that do not share the host's network
         namespace other DNS servers, or the unreachable IPv6 stub address, otherwise.</para>
 
-        <para>If one of the selected addresses cannot be listened on, for example because IPv6 is disabled,
-        <command>systemd-resolved</command> fails to start, unless the address and port are already in use, see
-        above. See
+        <para>If listening on one of the selected addresses fails for a reason other than the address and
+        port already being in use (see above), for example because IPv6 is disabled,
+        <command>systemd-resolved</command> fails to start. See
         <citerefentry><refentrytitle>systemd-resolved.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
         for details about the IPv6 addresses.</para>
 
