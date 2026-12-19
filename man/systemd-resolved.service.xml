@@ -436,6 +436,9 @@ search foobar.com barbar.com
       <varname>DNSStubListenerFamily=</varname>. This file may be symlinked from
       <filename>/etc/resolv.conf</filename> in order to connect all local clients that bypass local DNS APIs
       to <command>systemd-resolved</command>. This file does not contain any search domains.
+      <filename>/etc/resolv.conf</filename> may instead be a regular file that lists fc53:5353::5353 as DNS
+      server. <command>systemd-resolved</command> treats such a file as managed by other packages (see
+      below), and does not use the stub addresses listed in it as upstream DNS servers.
       </para></listitem>
 
       <listitem><para><command>systemd-resolved</command> maintains the
