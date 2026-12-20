@@ -369,7 +369,8 @@ int loopback_setup(void) {
          * make unexpected failures visible here too. Without IPv6 or without privileges they are expected. */
         FOREACH_ELEMENT(s, stub_states)
                 if ((*s)->rcode < 0 &&
-                    !IN_SET((*s)->rcode, -EEXIST, -EAFNOSUPPORT) &&
+                    (*s)->rcode != -EEXIST &&
+                    !ERRNO_IS_NEG_NOT_SUPPORTED((*s)->rcode) &&
                     !ERRNO_IS_NEG_PRIVILEGE((*s)->rcode))
                         log_warning_errno((*s)->rcode, "%s, ignoring: %m", (*s)->error_message);
 #endif
