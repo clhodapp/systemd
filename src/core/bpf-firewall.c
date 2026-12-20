@@ -17,6 +17,8 @@
 #include "in-addr-prefix-util.h"
 #include "manager.h"
 #include "memory-util.h"
+#include "missing-network.h"
+#include "resolve-util.h"
 #include "set.h"
 #include "string-util.h"
 #include "strv.h"
@@ -32,6 +34,11 @@ enum {
         ACCESS_ALLOWED = 1,
         ACCESS_DENIED  = 2,
 };
+
+/* Set in the value of an allow list entry that only matches packets on the loopback interface. The IPv6 DNS
+ * stub addresses of systemd-resolved are routed to the loopback interface, and the "localhost" keyword covers
+ * them, but unlike ::1 the kernel accepts them as source address of packets from other hosts. */
+#define ACCESS_LOOPBACK_ONLY 4
 
 /* Compile instructions for one list of addresses, one direction and one specific verdict on matches. */
 
@@ -107,14 +114,40 @@ static int add_lookup_instructions(
                         BPF_ST_MEM(BPF_W, BPF_REG_2, 0, addr_size * 8),
 
                         BPF_RAW_INSN(BPF_JMP | BPF_CALL, 0, 0, 0, BPF_FUNC_map_lookup_elem),
+                };
+
+                /* Allow lists for IPv6 can contain entries that only match on the loopback interface. On
+                 * ingress, ingress_ifindex is the interface the packet was received on, on egress ifindex
+                 * the one it is sent through. */
+                const bool loopback_check = protocol == ETH_P_IPV6 && verdict == ACCESS_ALLOWED;
+                const struct bpf_insn match_insn[] = {
                         BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0, 1),
                         BPF_ALU32_IMM(BPF_OR, BPF_REG_8, verdict),
                 };
+                const struct bpf_insn loopback_match_insn[] = {
+                        /* No match: skip the rest */
+                        BPF_JMP_IMM(BPF_JEQ, BPF_REG_0, 0, 6),
+                        /* R1 = value of the matching entry */
+                        BPF_LDX_MEM(BPF_DW, BPF_REG_1, BPF_REG_0, 0),
+                        /* If ACCESS_LOOPBACK_ONLY is set, check the interface, otherwise set the verdict */
+                        BPF_JMP_IMM(BPF_JSET, BPF_REG_1, ACCESS_LOOPBACK_ONLY, 1),
+                        BPF_JMP_A(2),
+                        BPF_LDX_MEM(BPF_W, BPF_REG_2, BPF_REG_6,
+                                    is_ingress ? offsetof(struct __sk_buff, ingress_ifindex) : offsetof(struct __sk_buff, ifindex)),
+                        BPF_JMP_IMM(BPF_JNE, BPF_REG_2, LOOPBACK_IFINDEX, 1),
+                        BPF_ALU32_IMM(BPF_OR, BPF_REG_8, verdict),
+                };
+                const struct bpf_insn *tail = loopback_check ? loopback_match_insn : match_insn;
+                size_t n_tail = loopback_check ? ELEMENTSOF(loopback_match_insn) : ELEMENTSOF(match_insn);
 
-                /* Jump label fixup */
-                insn[0].off = ELEMENTSOF(insn) - 1;
+                /* Jump label fixup: skip the lookup and the matching instructions */
+                insn[0].off = ELEMENTSOF(insn) - 1 + n_tail;
 
                 r = bpf_program_add_instructions(p, insn, ELEMENTSOF(insn));
+                if (r < 0)
+                        return r;
+
+                r = bpf_program_add_instructions(p, tail, n_tail);
                 if (r < 0)
                         return r;
 
@@ -365,6 +398,26 @@ static int bpf_firewall_count_access_items(Set *prefixes, size_t *n_ipv4, size_t
         return 0;
 }
 
+static bool prefix_is_loopback_only(Set *prefixes, const struct in_addr_prefix *a) {
+        struct in_addr_prefix *i;
+
+        assert(a);
+
+        /* The IPv6 DNS stub addresses only match on the loopback interface, unless another entry of the
+         * allow list covers them too. The map lookup returns the longest matching prefix only, so the
+         * stub address entry would otherwise hide the other one on other interfaces. */
+
+        if (a->family != AF_INET6 || a->prefixlen != 128 || !in6_addr_is_dns_stub(&a->address.in6))
+                return false;
+
+        SET_FOREACH(i, prefixes)
+                if (i != a && i->family == AF_INET6 && i->prefixlen < 128 &&
+                    in_addr_prefix_covers(AF_INET6, &i->address, i->prefixlen, &a->address) > 0)
+                        return false;
+
+        return true;
+}
+
 static int bpf_firewall_add_access_items(
                 Set *prefixes,
                 int ipv4_map_fd,
@@ -392,15 +445,21 @@ static int bpf_firewall_add_access_items(
 
                         break;
 
-                case AF_INET6:
+                case AF_INET6: {
+                        uint64_t v = value;
+
+                        if (verdict == ACCESS_ALLOWED && prefix_is_loopback_only(prefixes, a))
+                                v |= ACCESS_LOOPBACK_ONLY;
+
                         key_ipv6->prefixlen = a->prefixlen;
                         memcpy(key_ipv6->data, &a->address, 4 * sizeof(uint32_t));
 
-                        r = bpf_map_update_element(ipv6_map_fd, key_ipv6, &value);
+                        r = bpf_map_update_element(ipv6_map_fd, key_ipv6, &v);
                         if (r < 0)
                                 return r;
 
                         break;
+                }
 
                 default:
                         return -EAFNOSUPPORT;

@@ -26,6 +26,7 @@
 #include "nulstr-util.h"
 #include "parse-util.h"
 #include "path-util.h"
+#include "resolve-util.h"
 #include "portable-util.h"
 #include "pretty-print.h"
 #include "seccomp-util.h"
@@ -2173,6 +2174,17 @@ static int property_read_system_call_filter(
         return sd_bus_message_exit_container(m);
 }
 
+/* The "localhost" keyword of IPAddressAllow= also covers the IPv6 DNS stub addresses, which the BPF firewall
+ * only matches on the loopback interface */
+static bool address_is_local_host(int family, const union in_addr_union *a, unsigned prefixlen) {
+        assert(a);
+
+        if (in_addr_is_localhost(family, a))
+                return true;
+
+        return family == AF_INET6 && prefixlen == 128 && in6_addr_is_dns_stub(&a->in6);
+}
+
 static int property_read_ip_address_allow(
                 sd_bus *bus,
                 const char *member,
@@ -2232,7 +2244,7 @@ static int property_read_ip_address_allow(
                                 continue;
                         }
 
-                        if (in_addr_is_localhost(family, &u))
+                        if (address_is_local_host(family, &u, prefixlen))
                                 info->ip_address_allow_localhost = true;
                         else
                                 info->ip_address_allow_other = true;
@@ -2657,7 +2669,7 @@ static int get_security_info(Unit *u, ExecContext *c, CGroupContext *g, RuntimeS
 
                 info->ip_address_allow_localhost = info->ip_address_allow_other = false;
                 SET_FOREACH(i, g->ip_address_allow) {
-                        if (in_addr_is_localhost(i->family, &i->address))
+                        if (address_is_local_host(i->family, &i->address, i->prefixlen))
                                 info->ip_address_allow_localhost = true;
                         else
                                 info->ip_address_allow_other = true;
