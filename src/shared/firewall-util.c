@@ -18,6 +18,7 @@
 #include "log.h"
 #include "netlink-internal.h"
 #include "parse-util.h"
+#include "resolve-util.h"
 #include "socket-util.h"
 #include "string-table.h"
 #include "string-util.h"
@@ -473,14 +474,24 @@ static int sd_nfnl_message_new_dnat_rule_out(
                 /* 1st statement (cont.): compare reg1 with 127/8 */
                 r = nfnl_add_expr_cmp(m, NFT_CMP_NEQ, NFT_REG32_01, &lonet, sizeof(lonet));
         } else {
-                struct in6_addr loaddr = IN6ADDR_LOOPBACK_INIT;
+                /* Also avoid the IPv6 DNS stub addresses of systemd-resolved, which are routed to the
+                 * loopback interface like 127.0.0.53 and 127.0.0.54 */
+                static const struct in6_addr local_addrs[] = {
+                        IN6ADDR_LOOPBACK_INIT,
+                        IN6ADDR_DNS_STUB_INIT,
+                        IN6ADDR_DNS_PROXY_STUB_INIT,
+                };
 
                 r = nfnl_add_expr_payload(m, NFT_PAYLOAD_NETWORK_HEADER, offsetof(struct ip6_hdr, ip6_dst.s6_addr),
-                                          sizeof(loaddr), NFT_REG32_01);
+                                          sizeof(struct in6_addr), NFT_REG32_01);
                 if (r < 0)
                         return r;
 
-                r = nfnl_add_expr_cmp(m, NFT_CMP_NEQ, NFT_REG32_01, &loaddr, sizeof(loaddr));
+                FOREACH_ELEMENT(a, local_addrs) {
+                        r = nfnl_add_expr_cmp(m, NFT_CMP_NEQ, NFT_REG32_01, a, sizeof(*a));
+                        if (r < 0)
+                                return r;
+                }
         }
         if (r < 0)
                 return r;
