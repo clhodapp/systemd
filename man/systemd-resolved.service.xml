@@ -85,10 +85,10 @@
 
       <para>IPv6 has no range of loopback addresses like 127.0.0.0/8, so the IPv6 stub addresses are not
       assigned to the loopback interface. Instead, the service manager routes them to the loopback interface
-      when setting it up, with ::1 as the preferred source address, and adds routing policy rules right after
-      the lookup in the local routing table that make them unreachable whenever these routes are missing, so
-      that requests to them do not leave the host.
-      Clients have to use ::1 as their source address to get replies, which they do unless they explicitly
+      when setting it up, with ::1 as the preferred source address. It also adds routing policy rules with
+      priority 32765, right before the lookup in the main routing table, that look the addresses up in the
+      local routing table and make them unreachable otherwise, so that requests to them do not leave the host
+      through the main routing table. Rules with a lower priority number come first. Clients have to use ::1 as their source address to get replies, which they do unless they explicitly
       bind to another address. Both IPv6 stub addresses, including the "proxy" one, only accept requests
       from the local host. Use <varname>DNSStubListenerExtra=</varname> to offer the stub to other
       hosts.</para>
@@ -96,7 +96,9 @@
       <para><command>systemd-resolved</command> follows the routes of the IPv6 stub addresses, and logs when
       one of them is missing or lacks ::1 as preferred source address. Requests to such an address fail. While
       this applies to fc53:5353::5353 and 127.0.0.53 is selected too, fc53:5353::5353 is not listed in
-      <filename>/run/systemd/resolve/stub-resolv.conf</filename>. The kernel removes the routes when the
+      <filename>/run/systemd/resolve/stub-resolv.conf</filename>. A selected IPv6 stub address that is routed
+      off the host, e.g. because the rules are missing, is never listed, and makes
+      <command>systemd-resolved</command> fail to start. The kernel removes the routes when the
       loopback interface is taken down or IPv6 is disabled on it, and does not restore them afterwards. With
       the example configuration
       <filename>/usr/lib/systemd/network/80-loopback-dns-stub.network.example</filename>,

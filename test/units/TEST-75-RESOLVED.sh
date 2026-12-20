@@ -2457,15 +2457,17 @@ testcase_stub_listener_family() {
     trap cleanup RETURN ERR
 
     # The service manager routes the IPv6 stub addresses to the loopback interface, with ::1 as the
-    # preferred source, but does not assign them, and adds rules that make them unreachable otherwise.
-    # Check this in a fresh network namespace, since earlier testcases toggle disable_ipv6, which removes
-    # the routes in this one.
+    # preferred source, but does not assign them, and adds rules that look them up in the local table and
+    # make them unreachable otherwise. Check this in a fresh network namespace, since earlier testcases
+    # toggle disable_ipv6, which removes the routes in this one.
     run systemd-run --wait --pipe -p PrivateNetwork=yes ip -6 route show table local dev lo proto boot type local
     grep -qF 'fc53:5353::5353 src ::1' "$RUN_OUT"
     grep -qF 'fc53:5353::5354 src ::1' "$RUN_OUT"
     run systemd-run --wait --pipe -p PrivateNetwork=yes ip -6 address show dev lo
     (! grep -qF 'fc53:5353' "$RUN_OUT")
     run systemd-run --wait --pipe -p PrivateNetwork=yes ip -6 rule show
+    grep -qF 'to fc53:5353::5353 lookup local' "$RUN_OUT"
+    grep -qF 'to fc53:5353::5354 lookup local' "$RUN_OUT"
     grep -qF 'to fc53:5353::5353 unreachable' "$RUN_OUT"
     grep -qF 'to fc53:5353::5354 unreachable' "$RUN_OUT"
 

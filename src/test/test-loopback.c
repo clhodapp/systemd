@@ -60,6 +60,8 @@ TEST_RET(loopback_setup) {
                         log_info("> ipv6 DNS stub rules: skipped, no IPv6 policy routing");
                 else {
                         log_info("> ipv6 DNS stub rules");
+                        ASSERT_OK_ZERO_ERRNO(system("ip -6 rule show | grep '^32765:.*to fc53:5353::5353 lookup local' >/dev/null"));
+                        ASSERT_OK_ZERO_ERRNO(system("ip -6 rule show | grep '^32765:.*to fc53:5353::5354 lookup local' >/dev/null"));
                         ASSERT_OK_ZERO_ERRNO(system("ip -6 rule show | grep 'to fc53:5353::5353 unreachable' >/dev/null"));
                         ASSERT_OK_ZERO_ERRNO(system("ip -6 rule show | grep 'to fc53:5353::5354 unreachable' >/dev/null"));
                 }

@@ -357,8 +357,9 @@
         do not share the host's network namespace.</para>
 
         <para>If listening on one of the selected addresses fails for another reason than those above, for
-        example because IPv6 is disabled, <command>systemd-resolved</command> fails to start, or exits when
-        the configuration is reloaded. See
+        example because the kernel has no IPv6 support, or if a selected IPv6 address is routed off the host,
+        <command>systemd-resolved</command> fails to start, or exits when the configuration is reloaded.
+        See
         <citerefentry><refentrytitle>systemd-resolved.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
         for details about the IPv6 addresses.</para>
 
