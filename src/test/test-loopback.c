@@ -3,11 +3,14 @@
 #include <sched.h>
 #include <stdlib.h>
 
+#include "alloc-util.h"
 #include "errno-util.h"
 #include "log.h"
 #include "loopback-setup.h"
+#include "parse-util.h"
 #include "path-util.h"
 #include "socket-util.h"
+#include "sysctl-util.h"
 #include "tests.h"
 
 TEST_RET(loopback_setup) {
@@ -39,14 +42,27 @@ TEST_RET(loopback_setup) {
         ASSERT_OK_ERRNO(system("ip -4 route show table local"));
 
 #if ENABLE_RESOLVE
-        if (!socket_ipv6_is_supported() || find_executable("ip", /* ret_filename= */ NULL) < 0)
+        _cleanup_free_ char *disable_ipv6 = NULL;
+
+        /* loopback_setup() ignores the errors from adding the stub routes and rules when IPv6 is not
+         * available, also when it is disabled on the loopback interface of this namespace */
+        if (!socket_ipv6_is_supported() || find_executable("ip", /* ret_filename= */ NULL) < 0 ||
+            sysctl_read_ip_property(AF_INET6, "lo", "disable_ipv6", &disable_ipv6) < 0 ||
+            parse_boolean(disable_ipv6) != 0)
                 log_info("> ipv6 DNS stub routes and rules: skipped, no IPv6 or no ip(8)");
         else {
-                log_info("> ipv6 DNS stub routes and rules");
-                ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table local type local dev lo | grep '^local fc53:5353::5353 ' >/dev/null"));
-                ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table local type local dev lo | grep '^local fc53:5353::5354 ' >/dev/null"));
-                ASSERT_OK_ZERO_ERRNO(system("ip -6 rule show | grep 'to fc53:5353::5353 unreachable' >/dev/null"));
-                ASSERT_OK_ZERO_ERRNO(system("ip -6 rule show | grep 'to fc53:5353::5354 unreachable' >/dev/null"));
+                log_info("> ipv6 DNS stub routes");
+                /* Without policy routing support, the kernel keeps local routes in the main table */
+                ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table all type local dev lo | grep '^local fc53:5353::5353 ' >/dev/null"));
+                ASSERT_OK_ZERO_ERRNO(system("ip -6 route show table all type local dev lo | grep '^local fc53:5353::5354 ' >/dev/null"));
+
+                if (system("ip -6 rule show 2>/dev/null | grep 'lookup local' >/dev/null") != 0)
+                        log_info("> ipv6 DNS stub rules: skipped, no IPv6 policy routing");
+                else {
+                        log_info("> ipv6 DNS stub rules");
+                        ASSERT_OK_ZERO_ERRNO(system("ip -6 rule show | grep 'to fc53:5353::5353 unreachable' >/dev/null"));
+                        ASSERT_OK_ZERO_ERRNO(system("ip -6 rule show | grep 'to fc53:5353::5354 unreachable' >/dev/null"));
+                }
         }
 #endif
 

@@ -2521,19 +2521,32 @@ testcase_stub_listener_family() {
         assert_in 'fc53:5353::5353' "$(dig -6 +short _localdnsstub AAAA)"
     done
 
-    # While the route for fc53:5353::5353 is missing, the address is unreachable, and it is left out of
-    # stub-resolv.conf until the route is back
+    # While the route for fc53:5353::5353 is missing, the address is unreachable. With
+    # DNSStubListenerFamily=ipv6 it stays in stub-resolv.conf, so that queries fail locally.
+    ip -6 route del local fc53:5353::5353/128 dev lo table local
+    (! ip -6 route get fc53:5353::5353)
+    timeout 10 bash -c 'until journalctl -u systemd-resolved.service -n 20 -o cat | grep "fc53:5353::5353 is not routed" >/dev/null; do sleep .5; done'
+    grep -qxF 'nameserver fc53:5353::5353' /run/systemd/resolve/stub-resolv.conf
+    ip -6 route replace local fc53:5353::5353/128 dev lo table local proto boot src ::1
+
+    # With DNSStubListenerFamily=both it is left out until the route is back
+    {
+        echo "[Resolve]"
+        echo "DNSStubListenerFamily=both"
+    } >/run/systemd/resolved.conf.d/90-stub-family.conf
+    systemctl reload systemd-resolved.service
+    grep -qxF 'nameserver fc53:5353::5353' /run/systemd/resolve/stub-resolv.conf
     ip -6 route del local fc53:5353::5353/128 dev lo table local
     timeout 10 bash -c 'while grep -qF fc53:5353::5353 /run/systemd/resolve/stub-resolv.conf; do sleep .5; done'
-    (! ip -6 route get fc53:5353::5353)
+    grep -qxF 'nameserver 127.0.0.53' /run/systemd/resolve/stub-resolv.conf
     ip -6 route replace local fc53:5353::5353/128 dev lo table local proto boot src ::1
     timeout 10 bash -c 'until grep -qF fc53:5353::5353 /run/systemd/resolve/stub-resolv.conf; do sleep .5; done'
 
-    # systemd-resolved refuses to listen on IPv6 stub addresses that are not routed to the local host
+    # systemd-resolved also starts while a route is missing
     ip -6 route del local fc53:5353::5354/128 dev lo table local
-    (! systemctl restart systemd-resolved.service)
+    systemctl restart systemd-resolved.service
+    systemctl is-active systemd-resolved.service
     ip -6 route replace local fc53:5353::5354/128 dev lo table local proto boot src ::1
-    systemctl reset-failed systemd-resolved.service
 }
 
 run_testcases
