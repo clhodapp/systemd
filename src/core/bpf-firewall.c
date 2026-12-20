@@ -35,9 +35,10 @@ enum {
         ACCESS_DENIED  = 2,
 };
 
-/* Set in the value of an allow list entry that only matches packets on the loopback interface. The IPv6 DNS
- * stub addresses of systemd-resolved are routed to the loopback interface, and the "localhost" keyword covers
- * them, but unlike ::1 the kernel accepts them as source address of packets from other hosts. */
+/* Set in the value of an allow list entry that only matches packets on the loopback interface. Allow lists
+ * that cover ::1 get such entries for the IPv6 DNS stub addresses of systemd-resolved, which are routed to the
+ * loopback interface, since unlike ::1 the kernel accepts them as source address of packets from other
+ * hosts. */
 #define ACCESS_LOOPBACK_ONLY 4
 
 /* Compile instructions for one list of addresses, one direction and one specific verdict on matches. */
@@ -398,26 +399,6 @@ static int bpf_firewall_count_access_items(Set *prefixes, size_t *n_ipv4, size_t
         return 0;
 }
 
-static bool prefix_is_loopback_only(Set *prefixes, const struct in_addr_prefix *a) {
-        struct in_addr_prefix *i;
-
-        assert(a);
-
-        /* The IPv6 DNS stub addresses only match on the loopback interface, unless another entry of the
-         * allow list covers them too. The map lookup returns the longest matching prefix only, so the
-         * stub address entry would otherwise hide the other one on other interfaces. */
-
-        if (a->family != AF_INET6 || a->prefixlen != 128 || !in6_addr_is_dns_stub(&a->address.in6))
-                return false;
-
-        SET_FOREACH(i, prefixes)
-                if (i != a && i->family == AF_INET6 && i->prefixlen < 128 &&
-                    in_addr_prefix_covers(AF_INET6, &i->address, i->prefixlen, &a->address) > 0)
-                        return false;
-
-        return true;
-}
-
 static int bpf_firewall_add_access_items(
                 Set *prefixes,
                 int ipv4_map_fd,
@@ -445,25 +426,85 @@ static int bpf_firewall_add_access_items(
 
                         break;
 
-                case AF_INET6: {
-                        uint64_t v = value;
-
-                        if (verdict == ACCESS_ALLOWED && prefix_is_loopback_only(prefixes, a))
-                                v |= ACCESS_LOOPBACK_ONLY;
-
+                case AF_INET6:
                         key_ipv6->prefixlen = a->prefixlen;
                         memcpy(key_ipv6->data, &a->address, 4 * sizeof(uint32_t));
 
-                        r = bpf_map_update_element(ipv6_map_fd, key_ipv6, &v);
+                        r = bpf_map_update_element(ipv6_map_fd, key_ipv6, &value);
                         if (r < 0)
                                 return r;
 
                         break;
-                }
 
                 default:
                         return -EAFNOSUPPORT;
                 }
+
+        return 0;
+}
+
+static bool unit_allow_lists_cover(Unit *u, const struct in6_addr *address) {
+        assert(u);
+        assert(address);
+
+        for (Unit *p = u; p; p = UNIT_GET_SLICE(p)) {
+                CGroupContext *cc;
+                struct in_addr_prefix *a;
+
+                cc = unit_get_cgroup_context(p);
+                if (!cc)
+                        continue;
+
+                SET_FOREACH(a, cc->ip_address_allow)
+                        if (a->family == AF_INET6 &&
+                            in_addr_prefix_covers(AF_INET6, &a->address, a->prefixlen,
+                                                  &(const union in_addr_union) { .in6 = *address }) > 0)
+                                return true;
+        }
+
+        return false;
+}
+
+static size_t unit_get_dns_stub_access_items(Unit *u, struct in6_addr ret[static 2]) {
+        static const struct in6_addr stubs[] = {
+                IN6ADDR_DNS_STUB_INIT,
+                IN6ADDR_DNS_PROXY_STUB_INIT,
+        };
+        size_t n = 0;
+
+        assert(u);
+
+        /* The allow lists of the unit and its slices go into one map, whose lookup only returns the longest
+         * matching prefix, so look at all of them. If they cover ::1, also allow the IPv6 DNS stub addresses
+         * on the loopback interface, unless an entry covers them already. */
+
+        if (!unit_allow_lists_cover(u, &(const struct in6_addr) IN6ADDR_LOOPBACK_INIT))
+                return 0;
+
+        FOREACH_ELEMENT(a, stubs)
+                if (!unit_allow_lists_cover(u, a))
+                        ret[n++] = *a;
+
+        return n;
+}
+
+static int bpf_firewall_add_loopback_only_items(int ipv6_map_fd, const struct in6_addr *addresses, size_t n) {
+        struct bpf_lpm_trie_key *key;
+        uint64_t value = ACCESS_ALLOWED | ACCESS_LOOPBACK_ONLY;
+        int r;
+
+        assert(addresses || n == 0);
+
+        key = alloca0(offsetof(struct bpf_lpm_trie_key, data) + sizeof(struct in6_addr));
+        key->prefixlen = 128;
+
+        FOREACH_ARRAY(a, addresses, n) {
+                memcpy(key->data, a, sizeof(struct in6_addr));
+
+                r = bpf_map_update_element(ipv6_map_fd, key, &value);
+                if (r < 0)
+                        return r;
+        }
 
         return 0;
 }
@@ -476,7 +517,8 @@ static int bpf_firewall_prepare_access_maps(
                 bool *ret_has_any) {
 
         _cleanup_close_ int ipv4_map_fd = -EBADF, ipv6_map_fd = -EBADF;
-        size_t n_ipv4 = 0, n_ipv6 = 0;
+        struct in6_addr loopback_only[2];
+        size_t n_ipv4 = 0, n_ipv6 = 0, n_loopback_only = 0;
         int r;
 
         assert(ret_ipv4_map_fd);
@@ -511,6 +553,11 @@ static int bpf_firewall_prepare_access_maps(
                         *ret_has_any = true;
                         return 0;
                 }
+        }
+
+        if (verdict == ACCESS_ALLOWED) {
+                n_loopback_only = unit_get_dns_stub_access_items(u, loopback_only);
+                n_ipv6 += n_loopback_only;
         }
 
         if (n_ipv4 > 0) {
@@ -551,6 +598,10 @@ static int bpf_firewall_prepare_access_maps(
                 if (r < 0)
                         return r;
         }
+
+        r = bpf_firewall_add_loopback_only_items(ipv6_map_fd, loopback_only, n_loopback_only);
+        if (r < 0)
+                return r;
 
         *ret_ipv4_map_fd = TAKE_FD(ipv4_map_fd);
         *ret_ipv6_map_fd = TAKE_FD(ipv6_map_fd);
