@@ -85,20 +85,24 @@
 
       <para>IPv6 has no range of loopback addresses like 127.0.0.0/8, so the IPv6 stub addresses are not
       assigned to the loopback interface. Instead, the service manager routes them to the loopback interface
-      when setting it up, with ::1 as the preferred source address, and adds routing policy rules that make
-      them unreachable whenever these routes are missing, so that requests to them do not leave the host.
+      when setting it up, with ::1 as the preferred source address, and adds routing policy rules right after
+      the lookup in the local routing table that make them unreachable whenever these routes are missing, so
+      that requests to them do not leave the host.
       Clients have to use ::1 as their source address to get replies, which they do unless they explicitly
       bind to another address. Both IPv6 stub addresses, including the "proxy" one, only accept requests
       from the local host. Use <varname>DNSStubListenerExtra=</varname> to offer the stub to other
       hosts.</para>
 
-      <para><command>systemd-resolved</command> only listens on the IPv6 stub addresses if they are routed to
-      the local host. While the route for fc53:5353::5353 is missing, it is not listed in
+      <para><command>systemd-resolved</command> follows the routes of the IPv6 stub addresses, and logs when
+      one of them is missing or lacks ::1 as preferred source address. Requests to such an address fail. While
+      this applies to fc53:5353::5353 and 127.0.0.53 is selected too, fc53:5353::5353 is not listed in
       <filename>/run/systemd/resolve/stub-resolv.conf</filename>. The kernel removes the routes when the
-      loopback interface is taken down or IPv6 is disabled on it, and does not restore them afterwards.
+      loopback interface is taken down or IPv6 is disabled on it, and does not restore them afterwards. With
+      the example configuration
+      <filename>/usr/lib/systemd/network/80-loopback-dns-stub.network.example</filename>,
       <citerefentry><refentrytitle>systemd-networkd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
-      can restore them, see the example configuration
-      <filename>/usr/lib/systemd/network/80-loopback-dns-stub.network.example</filename>.</para></listitem>
+      restores them when the loopback interface comes up again, and on <command>networkctl reconfigure
+      lo</command>.</para></listitem>
     </itemizedlist>
 
     <para>The DNS servers contacted are determined from the global settings in
@@ -146,12 +150,13 @@
       This assigns a stable hostname to the local outbound IP addresses, useful for referencing them
       independently of the current network configuration state.</para></listitem>
 
-      <listitem><para>The hostname <literal>_localdnsstub</literal> is resolved to the IP addresses 127.0.0.53
-      and fc53:5353::5353, i.e. the addresses the local DNS stub (see above) may listen on.</para></listitem>
+      <listitem><para>The hostname <literal>_localdnsstub</literal> is resolved to those of the IP addresses
+      127.0.0.53 and fc53:5353::5353 that <varname>DNSStubListenerFamily=</varname> selects, i.e. the addresses
+      the local DNS stub (see above) may listen on.</para></listitem>
 
-      <listitem><para>The hostname <literal>_localdnsproxy</literal> is resolved to the IP addresses
-      127.0.0.54 and fc53:5353::5354, i.e. the addresses the local DNS proxy (see above) may listen
-      on.</para></listitem>
+      <listitem><para>The hostname <literal>_localdnsproxy</literal> is resolved to those of the IP addresses
+      127.0.0.54 and fc53:5353::5354 that <varname>DNSStubListenerFamily=</varname> selects, i.e. the
+      addresses the local DNS proxy (see above) may listen on.</para></listitem>
 
       <listitem><para>The files matching <filename>/etc/systemd/resolve/static.d/*.rr</filename>,
       <filename>/run/systemd/resolve/static.d/*.rr</filename>,

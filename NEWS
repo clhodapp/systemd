@@ -104,32 +104,35 @@ CHANGES WITH 264 in spe:
           already listens on one of the selected addresses, or listening on
           it is not permitted, the stub is turned off. If listening on one
           of them fails for any other reason, for example because IPv6 is
-          disabled, or a selected IPv6 address is not routed to the local
-          host, systemd-resolved fails to start, or exits when the
+          disabled, systemd-resolved fails to start, or exits when the
           configuration is reloaded.
 
         * The IPv6 stub addresses are not assigned to the loopback
           interface. Instead, the service manager (and systemd-nspawn)
           routes them to it when setting it up, with ::1 as the preferred
-          source address, and adds routing policy rules that make them
-          unreachable whenever these routes are missing, so that requests
-          to them do not leave the host. systemd-networkd leaves these
-          routes and rules alone. Both IPv6 stub addresses only accept
-          requests from the local host. systemd-resolved only listens on
-          them if they are routed to the local host, and leaves
+          source address, and adds routing policy rules right after the
+          lookup in the local table that make them unreachable whenever
+          these routes are missing, so that requests to them do not leave
+          the host. systemd-networkd leaves these routes and rules alone.
+          Both IPv6 stub addresses only accept requests from the local
+          host. systemd-resolved follows the routes, and leaves
           fc53:5353::5353 out of stub-resolv.conf while its route is
-          missing. The kernel drops the routes when the loopback interface
-          is taken down or IPv6 is disabled on it; the new example
-          configuration 80-loopback-dns-stub.network.example lets
-          systemd-networkd restore them.
+          missing and 127.0.0.53 is listed too. The kernel drops the routes
+          when the loopback interface is taken down or IPv6 is disabled on
+          it. With the new example configuration
+          80-loopback-dns-stub.network.example, systemd-networkd restores
+          them when the loopback interface comes up again and on
+          "networkctl reconfigure lo".
 
         * The "localhost" keyword of IPAddressAllow= and IPAddressDeny= now
-          also covers the IPv6 stub addresses.
+          also covers the IPv6 stub addresses. In allow lists these only
+          match traffic on the loopback interface, since other hosts can
+          send packets from them.
 
-        * The _localdnsstub and _localdnsproxy names now also resolve to the
-          IPv6 stub addresses, and reverse lookups of these addresses resolve
-          to the names. The IPv6 stub addresses are never used as upstream
-          DNS servers.
+        * The _localdnsstub and _localdnsproxy names resolve to the stub
+          addresses that DNSStubListenerFamily= selects, and reverse lookups
+          of the IPv6 stub addresses resolve to the names. The IPv6 stub
+          addresses are never used as upstream DNS servers.
 
 
 CHANGES WITH 263:
