@@ -198,26 +198,35 @@ static int add_ipv6_dns_stub_route(sd_netlink *rtnl, struct state *s, const stru
         return 0;
 }
 
-static int add_ipv6_dns_stub_rule(sd_netlink *rtnl, struct state *s, const struct in6_addr *address) {
+static int add_ipv6_dns_stub_rule(sd_netlink *rtnl, struct state *s, const struct in6_addr *address, uint8_t action) {
         _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *req = NULL;
         int r;
 
         assert(rtnl);
         assert(s);
         assert(address);
+        assert(IN_SET(action, FR_ACT_TO_TBL, FR_ACT_UNREACHABLE));
 
         /* Make an IPv6 DNS stub address unreachable unless the local table routes it, so that DNS queries
-         * to it never follow another route off the host. Unlike the local route, the rule is not tied to
-         * the loopback interface, so it stays in place when the interface is taken down or IPv6 is
-         * disabled on it. */
+         * to it never follow another route off the host: first a rule that looks the address up in the
+         * local table, then one that makes it unreachable. The first one makes this independent of where
+         * the general rule for the local table sits, which some setups move. Unlike the local route, the
+         * rules are not tied to the loopback interface, so they stay in place when the interface is taken
+         * down or IPv6 is disabled on it. */
 
         r = sd_rtnl_message_new_routing_policy_rule(rtnl, &req, RTM_NEWRULE, AF_INET6);
         if (r < 0)
                 return r;
 
-        r = sd_rtnl_message_routing_policy_rule_set_action(req, FR_ACT_UNREACHABLE);
+        r = sd_rtnl_message_routing_policy_rule_set_action(req, action);
         if (r < 0)
                 return r;
+
+        if (action == FR_ACT_TO_TBL) {
+                r = sd_rtnl_message_routing_policy_rule_set_table(req, RT_TABLE_LOCAL);
+                if (r < 0)
+                        return r;
+        }
 
         r = sd_rtnl_message_routing_policy_rule_set_dst_prefixlen(req, 128);
         if (r < 0)
@@ -287,6 +296,14 @@ int loopback_setup(void) {
                 .error_message = "Failed to add route for IPv6 DNS proxy stub address to loopback interface",
                 .success_message = "Successfully added route for IPv6 DNS proxy stub address to loopback interface",
                 .eexist_message = "Route for IPv6 DNS proxy stub address has already been added to loopback interface",
+        }, state_stub_lookup_rule = {
+                .error_message = "Failed to add local lookup rule for IPv6 DNS stub address",
+                .success_message = "Successfully added local lookup rule for IPv6 DNS stub address",
+                .eexist_message = "Local lookup rule for IPv6 DNS stub address has already been added",
+        }, state_proxy_stub_lookup_rule = {
+                .error_message = "Failed to add local lookup rule for IPv6 DNS proxy stub address",
+                .success_message = "Successfully added local lookup rule for IPv6 DNS proxy stub address",
+                .eexist_message = "Local lookup rule for IPv6 DNS proxy stub address has already been added",
         }, state_stub_rule = {
                 .error_message = "Failed to add unreachable rule for IPv6 DNS stub address",
                 .success_message = "Successfully added unreachable rule for IPv6 DNS stub address",
@@ -297,7 +314,9 @@ int loopback_setup(void) {
                 .eexist_message = "Unreachable rule for IPv6 DNS proxy stub address has already been added",
         };
         struct state *stub_states[] = {
-                &state_stub_route, &state_proxy_stub_route, &state_stub_rule, &state_proxy_stub_rule,
+                &state_stub_route, &state_proxy_stub_route,
+                &state_stub_lookup_rule, &state_proxy_stub_lookup_rule,
+                &state_stub_rule, &state_proxy_stub_rule,
         };
 #endif
         int r;
@@ -337,11 +356,21 @@ int loopback_setup(void) {
         if (r < 0)
                 return log_warning_errno(r, "Failed to enqueue IPv6 DNS proxy stub route add request, ignoring: %m");
 
-        r = add_ipv6_dns_stub_rule(rtnl, &state_stub_rule, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT);
+        /* The kernel adds rules after the existing ones with the same priority, and processes the requests
+         * in order, so the lookup rules come before the unreachable rules. */
+        r = add_ipv6_dns_stub_rule(rtnl, &state_stub_lookup_rule, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT, FR_ACT_TO_TBL);
         if (r < 0)
                 return log_warning_errno(r, "Failed to enqueue IPv6 DNS stub rule add request, ignoring: %m");
 
-        r = add_ipv6_dns_stub_rule(rtnl, &state_proxy_stub_rule, &(struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT);
+        r = add_ipv6_dns_stub_rule(rtnl, &state_proxy_stub_lookup_rule, &(struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT, FR_ACT_TO_TBL);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to enqueue IPv6 DNS proxy stub rule add request, ignoring: %m");
+
+        r = add_ipv6_dns_stub_rule(rtnl, &state_stub_rule, &(struct in6_addr) IN6ADDR_DNS_STUB_INIT, FR_ACT_UNREACHABLE);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to enqueue IPv6 DNS stub rule add request, ignoring: %m");
+
+        r = add_ipv6_dns_stub_rule(rtnl, &state_proxy_stub_rule, &(struct in6_addr) IN6ADDR_DNS_PROXY_STUB_INIT, FR_ACT_UNREACHABLE);
         if (r < 0)
                 return log_warning_errno(r, "Failed to enqueue IPv6 DNS proxy stub rule add request, ignoring: %m");
 #endif
@@ -365,8 +394,8 @@ int loopback_setup(void) {
         }
 
 #if ENABLE_RESOLVE
-        /* systemd-resolved refuses to listen on an IPv6 DNS stub address whose route is missing, but let's
-         * make unexpected failures visible here too. Without IPv6 or without privileges they are expected. */
+        /* systemd-resolved warns while the route of an IPv6 DNS stub address is missing, but let's make
+         * unexpected failures visible here too. Without IPv6 or without privileges they are expected. */
         FOREACH_ELEMENT(s, stub_states)
                 if ((*s)->rcode < 0 &&
                     (*s)->rcode != -EEXIST &&

@@ -462,6 +462,19 @@ static int routing_policy_rule_attach(Manager *m, RoutingPolicyRule *rule) {
         return 0;
 }
 
+static bool routing_policy_rule_is_dns_stub(const RoutingPolicyRule *rule) {
+        assert(rule);
+
+        /* loopback_setup() adds rules with RTPROT_BOOT that look the IPv6 DNS stub addresses up in the local
+         * table and make them unreachable otherwise, so that DNS queries to them never leave the host. */
+        return rule->protocol == RTPROT_BOOT &&
+                rule->family == AF_INET6 &&
+                (rule->action == FR_ACT_UNREACHABLE ||
+                 (rule->action == FR_ACT_TO_TBL && rule->table == RT_TABLE_LOCAL)) &&
+                rule->to.prefixlen == 128 &&
+                in6_addr_is_dns_stub(&rule->to.address.in6);
+}
+
 static int routing_policy_rule_acquire_priority(Manager *manager, RoutingPolicyRule *rule) {
         _cleanup_set_free_ Set *priorities = NULL;
         RoutingPolicyRule *tmp;
@@ -483,6 +496,10 @@ static int routing_policy_rule_acquire_priority(Manager *manager, RoutingPolicyR
                 if (tmp->family != rule->family)
                         continue;
                 if (tmp->priority == 0 || tmp->priority > 32765)
+                        continue;
+                /* The kernel puts rules with the same priority after the existing ones, so ours come after
+                 * these, which only match the IPv6 DNS stub addresses. */
+                if (routing_policy_rule_is_dns_stub(tmp))
                         continue;
                 r = set_ensure_put(&priorities, /* hash_ops= */ NULL, UINT32_TO_PTR(tmp->priority));
                 if (r < 0)
@@ -809,18 +826,6 @@ static void manager_unmark_routing_policy_rule(Manager *m, const RoutingPolicyRu
                 return;
 
         routing_policy_rule_unmark(existing);
-}
-
-static bool routing_policy_rule_is_dns_stub(const RoutingPolicyRule *rule) {
-        assert(rule);
-
-        /* loopback_setup() adds rules with RTPROT_BOOT that make the IPv6 DNS stub addresses unreachable
-         * when their local routes are missing, so that DNS queries to them never leave the host. */
-        return rule->protocol == RTPROT_BOOT &&
-                rule->family == AF_INET6 &&
-                rule->action == FR_ACT_UNREACHABLE &&
-                rule->to.prefixlen == 128 &&
-                in6_addr_is_dns_stub(&rule->to.address.in6);
 }
 
 int link_drop_routing_policy_rules(Link *link, bool only_static) {

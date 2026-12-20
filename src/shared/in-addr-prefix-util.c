@@ -6,7 +6,6 @@
 #include "hostname-util.h"
 #include "in-addr-prefix-util.h"
 #include "log.h"
-#include "resolve-util.h"
 #include "set.h"
 #include "siphash24.h"
 #include "string-util.h"
@@ -27,19 +26,6 @@
         ((struct in_addr_prefix) {                                      \
                 .family = AF_INET6,                                     \
                 .address.in6 = IN6ADDR_LOOPBACK_INIT,                   \
-                .prefixlen = 128,                                       \
-        })
-/* fc53:5353::5353/128 and fc53:5353::5354/128, the IPv6 DNS stub addresses routed to the loopback interface */
-#define IN_ADDR_PREFIX_IPV6_DNS_STUB                                    \
-        ((struct in_addr_prefix) {                                      \
-                .family = AF_INET6,                                     \
-                .address.in6 = IN6ADDR_DNS_STUB_INIT,                   \
-                .prefixlen = 128,                                       \
-        })
-#define IN_ADDR_PREFIX_IPV6_DNS_PROXY_STUB                              \
-        ((struct in_addr_prefix) {                                      \
-                .family = AF_INET6,                                     \
-                .address.in6 = IN6ADDR_DNS_PROXY_STUB_INIT,             \
                 .prefixlen = 128,                                       \
         })
 /* 169.254.0.0/16 */
@@ -275,8 +261,7 @@ int config_parse_in_addr_prefixes(
                         }
 
                 } else if (is_localhost(word)) {
-                        /* "localhost" is a shortcut for 127.0.0.0/8, ::1/128, and the IPv6 DNS stub
-                         * addresses fc53:5353::5353/128 and fc53:5353::5354/128 */
+                        /* "localhost" is a shortcut for 127.0.0.0/8 and ::1/128 */
 
                         if (ltype != AF_INET6) {
                                 r = in_addr_prefix_add(prefixes, &IN_ADDR_PREFIX_IPV4_LOCALHOST);
@@ -286,14 +271,6 @@ int config_parse_in_addr_prefixes(
 
                         if (ltype != AF_INET) {
                                 r = in_addr_prefix_add(prefixes, &IN_ADDR_PREFIX_IPV6_LOCALHOST);
-                                if (r < 0)
-                                        return log_oom();
-
-                                r = in_addr_prefix_add(prefixes, &IN_ADDR_PREFIX_IPV6_DNS_STUB);
-                                if (r < 0)
-                                        return log_oom();
-
-                                r = in_addr_prefix_add(prefixes, &IN_ADDR_PREFIX_IPV6_DNS_PROXY_STUB);
                                 if (r < 0)
                                         return log_oom();
                         }

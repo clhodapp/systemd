@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include "in-addr-prefix-util.h"
-#include "resolve-util.h"
 #include "set.h"
 #include "tests.h"
 
@@ -118,31 +117,6 @@ TEST(in_addr_prefixes) {
 
         test_config_parse_in_addr_prefixes(&prefixes);
         test_in_addr_prefixes_reduce(prefixes);
-}
-
-static size_t localhost_prefixes(int ltype, Set **ret) {
-        ASSERT_OK_ZERO(config_parse_in_addr_prefixes("unit", "filename", 1, "Service", 1, "IPAddressAllow", ltype, "localhost", ret, /* userdata= */ NULL));
-        return set_size(*ret);
-}
-
-TEST(config_parse_in_addr_prefixes_localhost) {
-        _cleanup_set_free_ Set *both = NULL, *ipv4 = NULL, *ipv6 = NULL;
-
-        /* "localhost" covers 127.0.0.0/8, ::1/128 and the IPv6 DNS stub addresses */
-        ASSERT_EQ(localhost_prefixes(/* ltype= */ 0, &both), 4U);
-        ASSERT_EQ(localhost_prefixes(AF_INET, &ipv4), 1U);
-        ASSERT_EQ(localhost_prefixes(AF_INET6, &ipv6), 3U);
-
-        ASSERT_TRUE(set_contains(both, &(struct in_addr_prefix) {
-                .family = AF_INET6,
-                .address.in6 = IN6ADDR_DNS_STUB_INIT,
-                .prefixlen = 128,
-        }));
-        ASSERT_TRUE(set_contains(both, &(struct in_addr_prefix) {
-                .family = AF_INET6,
-                .address.in6 = IN6ADDR_DNS_PROXY_STUB_INIT,
-                .prefixlen = 128,
-        }));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
