@@ -21,6 +21,15 @@ typedef enum DnsStubListenerFamily {
         _DNS_STUB_LISTENER_FAMILY_INVALID = -EINVAL,
 } DnsStubListenerFamily;
 
+/* How an IPv6 stub address is routed. The default is what resolved assumes before checking. */
+typedef enum DnsStubRoute {
+        DNS_STUB_ROUTE_LOCAL,        /* routed to the local host, with ::1 as preferred source address */
+        DNS_STUB_ROUTE_UNREACHABLE,  /* queries fail locally, e.g. through the unreachable rule */
+        DNS_STUB_ROUTE_OFF_HOST,     /* queries would leave the host */
+        _DNS_STUB_ROUTE_MAX,
+        _DNS_STUB_ROUTE_INVALID = -EINVAL,
+} DnsStubRoute;
+
 static inline bool dns_stub_listener_family_includes(DnsStubListenerFamily f, int family) {
         switch (family) {
         case AF_INET:

@@ -272,19 +272,20 @@ static int write_uplink_resolv_conf_contents(FILE *f, OrderedSet *dns, OrderedSe
         return fflush_and_check(f);
 }
 
-static int write_stub_resolv_conf_contents(FILE *f, Manager *m, OrderedSet *domains) {
+static int write_stub_resolv_conf_contents(FILE *f, const Manager *m, OrderedSet *domains) {
         bool ipv4, ipv6;
 
         assert(f);
         assert(m);
 
-        /* List the stub addresses selected with DNSStubListenerFamily=. Leave out the IPv6 one while it is
-         * not routed to the local host, if 127.0.0.53 is listed too. Otherwise keep it: the unreachable rule
-         * that loopback_setup() adds makes queries to it fail locally, and listing any other address could
-         * send queries to another DNS server. */
+        /* List the stub addresses selected with DNSStubListenerFamily=. Never list the IPv6 one while queries
+         * to it would leave the host. While queries to it fail locally, e.g. because the unreachable rule
+         * that loopback_setup() adds applies, leave it out if 127.0.0.53 is listed too, and keep it
+         * otherwise, since listing any other address could send queries to another DNS server. */
         ipv4 = dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET);
         ipv6 = dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET6) &&
-                (!ipv4 || !m->dns_stub_ipv6_route_missing);
+                m->dns_stub_ipv6_route[0] != DNS_STUB_ROUTE_OFF_HOST &&
+                (!ipv4 || m->dns_stub_ipv6_route[0] == DNS_STUB_ROUTE_LOCAL);
 
         fputs("# This is "PRIVATE_STUB_RESOLV_CONF" managed by man:systemd-resolved(8).\n"
               "# Do not edit.\n"

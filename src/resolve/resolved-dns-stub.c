@@ -530,7 +530,7 @@ static bool address_is_proxy(int family, const union in_addr_union *a) {
         }
 }
 
-static bool stub_packet_is_local(DnsPacket *p) {
+static bool stub_packet_is_local(const DnsPacket *p) {
         assert(p);
 
         /* Returns true if a packet received on a main stub socket was sent from the local host. The sockets
@@ -594,13 +594,10 @@ static int dns_stub_send(
                 if (fd < 0)
                         return fd;
 
-                if (address_is_proxy(p->family, &p->destination))
-                        /* Force loopback iface if this is the loopback proxy stub
-                         * and ifindex was normalized to 0 by manager_recv(). */
-                        ifindex = p->ifindex ?: LOOPBACK_IFINDEX;
-                else
-                        /* Force loopback iface if this is the main listener stub. */
-                        ifindex = l ? p->ifindex : LOOPBACK_IFINDEX;
+                /* Force the loopback interface if manager_recv() normalized it to 0, so that the source
+                 * address below is applied. That is the case for queries to the main stub and proxy stub
+                 * addresses, also when an extra listener on a wildcard address received them. */
+                ifindex = p->ifindex ?: LOOPBACK_IFINDEX;
 
                 /* Note that it is essential here that we explicitly choose the source IP address for this
                  * packet. This is because otherwise the kernel will choose it automatically based on the
@@ -1530,22 +1527,28 @@ static int manager_dns_stub_fd_existing(
         return sd_event_source_get_io_fd(*event_source);
 }
 
-static int dns_stub_ipv6_route_check(Manager *m, const struct in6_addr *address) {
+static int dns_stub_ipv6_route_check(const struct in6_addr *address) {
+        _cleanup_(sd_netlink_unrefp) sd_netlink *rtnl = NULL;
         _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *req = NULL, *reply = NULL;
         struct in6_addr prefsrc;
         uint8_t type;
         int r;
 
-        assert(m);
-        assert(m->dns_stub_rtnl);
         assert(address);
 
-        /* Returns > 0 if the specified IPv6 stub address is routed to the local host with ::1 as the
-         * preferred source address, and 0 if not. The stub only accepts queries from ::1 (see
+        /* Returns how the specified IPv6 stub address is routed. It only counts as routed to the local
+         * host with ::1 as preferred source address: the stub only accepts queries from ::1 (see
          * stub_packet_is_local()), and clients only pick ::1 as their source address because of the
-         * preferred source of the route that loopback_setup() adds. */
+         * preferred source of the route that loopback_setup() adds.
+         *
+         * Use a fresh socket that is subscribed to nothing, so that a burst of notifications cannot overrun
+         * it while waiting for the reply. */
 
-        r = sd_rtnl_message_new_route(m->dns_stub_rtnl, &req, RTM_GETROUTE, AF_INET6, RTPROT_UNSPEC);
+        r = sd_netlink_open(&rtnl);
+        if (r < 0)
+                return r;
+
+        r = sd_rtnl_message_new_route(rtnl, &req, RTM_GETROUTE, AF_INET6, RTPROT_UNSPEC);
         if (r < 0)
                 return r;
 
@@ -1557,59 +1560,87 @@ static int dns_stub_ipv6_route_check(Manager *m, const struct in6_addr *address)
         if (r < 0)
                 return r;
 
-        r = sd_netlink_call(m->dns_stub_rtnl, req, /* timeout= */ 0, &reply);
+        r = sd_netlink_call(rtnl, req, /* timeout= */ 0, &reply);
         if (IN_SET(r, -ENETUNREACH, -EHOSTUNREACH, -EACCES, -EINVAL))
-                return 0; /* unreachable, prohibit or blackhole */
+                return DNS_STUB_ROUTE_UNREACHABLE; /* unreachable, prohibit or blackhole */
         if (r < 0)
                 return r;
 
         r = sd_rtnl_message_route_get_type(reply, &type);
         if (r < 0)
                 return r;
+        if (IN_SET(type, RTN_UNREACHABLE, RTN_PROHIBIT, RTN_BLACKHOLE))
+                return DNS_STUB_ROUTE_UNREACHABLE;
         if (type != RTN_LOCAL)
-                return 0;
+                return DNS_STUB_ROUTE_OFF_HOST;
 
-        /* For a route without a preferred source, the kernel reports the source address it would select */
+        /* For a route without a preferred source, the kernel reports the source address it would select.
+         * Clients sending from another address get no replies, but their queries stay on the host. */
         r = sd_netlink_message_read_in6_addr(reply, RTA_PREFSRC, &prefsrc);
         if (r == -ENODATA)
-                return 0;
+                return DNS_STUB_ROUTE_UNREACHABLE;
         if (r < 0)
                 return r;
 
-        return in_addr_is_localhost(AF_INET6, &(const union in_addr_union) { .in6 = prefsrc });
+        return in_addr_is_localhost(AF_INET6, &(const union in_addr_union) { .in6 = prefsrc }) ?
+                DNS_STUB_ROUTE_LOCAL : DNS_STUB_ROUTE_UNREACHABLE;
 }
 
 static int manager_dns_stub_update_ipv6_routes(Manager *m) {
+        DnsStubRoute routes[ELEMENTSOF(m->dns_stub_ipv6_route)];
         bool changed = false;
         int r;
 
         assert(m);
 
-        for (int proxy = 0; proxy <= 1; proxy++) {
-                bool *missing = proxy ? &m->dns_proxy_stub_ipv6_route_missing : &m->dns_stub_ipv6_route_missing;
+        /* Check both addresses before changing anything, so that a failed check leaves no partial update */
+        for (size_t i = 0; i < ELEMENTSOF(routes); i++) {
                 union in_addr_union a;
 
-                dns_stub_address(AF_INET6, proxy, &a);
+                dns_stub_address(AF_INET6, /* proxy= */ i > 0, &a);
 
-                r = dns_stub_ipv6_route_check(m, &a.in6);
+                r = dns_stub_ipv6_route_check(&a.in6);
                 if (r < 0)
                         return r;
 
-                if (*missing == (r == 0))
+                routes[i] = r;
+        }
+
+        for (size_t i = 0; i < ELEMENTSOF(routes); i++) {
+                union in_addr_union a;
+
+                if (routes[i] == m->dns_stub_ipv6_route[i])
                         continue;
 
-                *missing = r == 0;
-                if (!proxy)
+                m->dns_stub_ipv6_route[i] = routes[i];
+                if (i == 0)
                         changed = true;
 
-                if (*missing)
+                dns_stub_address(AF_INET6, /* proxy= */ i > 0, &a);
+
+                switch (routes[i]) {
+
+                case DNS_STUB_ROUTE_LOCAL:
+                        log_info("The IPv6 DNS stub address %s is routed to the local host.", IN6_ADDR_TO_STRING(&a.in6));
+                        break;
+
+                case DNS_STUB_ROUTE_UNREACHABLE:
                         log_warning("The IPv6 DNS stub address %s is not routed to the local host with ::1 as preferred source address, "
                                     "queries to it fail%s.",
                                     IN6_ADDR_TO_STRING(&a.in6),
-                                    !proxy && dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET) ?
+                                    i == 0 && dns_stub_listener_family_includes(m->dns_stub_listener_family, AF_INET) ?
                                     ", not listing it in "PRIVATE_STUB_RESOLV_CONF : "");
-                else
-                        log_info("The IPv6 DNS stub address %s is routed to the local host.", IN6_ADDR_TO_STRING(&a.in6));
+                        break;
+
+                case DNS_STUB_ROUTE_OFF_HOST:
+                        log_error("The IPv6 DNS stub address %s is routed off the host, queries to it would leave the host%s.",
+                                  IN6_ADDR_TO_STRING(&a.in6),
+                                  i == 0 ? ", not listing it in "PRIVATE_STUB_RESOLV_CONF : "");
+                        break;
+
+                default:
+                        assert_not_reached();
+                }
         }
 
         return changed;
@@ -1620,7 +1651,10 @@ static int on_dns_stub_route_check(sd_event_source *s, void *userdata) {
         int r;
 
         r = manager_dns_stub_update_ipv6_routes(m);
-        if (r < 0)
+        if (IN_SET(r, -ENOBUFS, -ETIMEDOUT)) {
+                log_debug_errno(r, "Failed to check the routes of the IPv6 DNS stub addresses, trying again: %m");
+                (void) sd_event_source_set_enabled(s, SD_EVENT_ONESHOT);
+        } else if (r < 0)
                 log_warning_errno(r, "Failed to check the routes of the IPv6 DNS stub addresses, ignoring: %m");
         else if (r > 0)
                 (void) manager_write_resolv_conf(m);
@@ -1630,10 +1664,29 @@ static int on_dns_stub_route_check(sd_event_source *s, void *userdata) {
 
 static int on_dns_stub_routing_change(sd_netlink *rtnl, sd_netlink_message *mm, void *userdata) {
         Manager *m = ASSERT_PTR(userdata);
-        int r;
+        uint16_t type;
+        int family = AF_UNSPEC, r;
 
-        /* Any change to links, addresses, routes or rules may change how the stub addresses are routed.
-         * Check once after a burst of changes rather than for each message. */
+        assert(mm);
+
+        /* Any change to links or to IPv6 addresses, routes or rules may change how the stub addresses are
+         * routed. Check once after a burst of changes rather than for each message. */
+
+        if (sd_netlink_message_get_type(mm, &type) < 0)
+                return 0;
+
+        if (IN_SET(type, RTM_NEWROUTE, RTM_DELROUTE))
+                (void) sd_rtnl_message_route_get_family(mm, &family);
+        else if (IN_SET(type, RTM_NEWADDR, RTM_DELADDR))
+                (void) sd_rtnl_message_addr_get_family(mm, &family);
+        else if (IN_SET(type, RTM_NEWRULE, RTM_DELRULE))
+                (void) sd_rtnl_message_routing_policy_rule_get_family(mm, &family);
+        else
+                family = AF_INET6; /* link changes */
+
+        if (family != AF_INET6)
+                return 0;
+
         r = sd_event_source_set_enabled(m->dns_stub_route_check_event_source, SD_EVENT_ONESHOT);
         if (r < 0)
                 log_warning_errno(r, "Failed to schedule a check of the routes of the IPv6 DNS stub addresses, ignoring: %m");
@@ -1659,6 +1712,10 @@ static int manager_dns_stub_watch_ipv6_routes(Manager *m) {
         if (r < 0)
                 return log_error_errno(r, "Failed to open netlink: %m");
 
+        r = sd_netlink_increase_rxbuf(m->dns_stub_rtnl, 8 * 1024 * 1024);
+        if (r < 0)
+                log_debug_errno(r, "Failed to increase receive buffer size of netlink socket, ignoring: %m");
+
         r = sd_netlink_attach_event(m->dns_stub_rtnl, m->event, SD_EVENT_PRIORITY_NORMAL);
         if (r < 0)
                 return log_error_errno(r, "Failed to attach netlink to event loop: %m");
@@ -1666,6 +1723,11 @@ static int manager_dns_stub_watch_ipv6_routes(Manager *m) {
         r = sd_event_add_defer(m->event, &m->dns_stub_route_check_event_source, on_dns_stub_route_check, m);
         if (r < 0)
                 return log_error_errno(r, "Failed to add event source: %m");
+
+        /* Only check once the pending netlink messages are processed */
+        r = sd_event_source_set_priority(m->dns_stub_route_check_event_source, SD_EVENT_PRIORITY_IDLE);
+        if (r < 0)
+                return log_error_errno(r, "Failed to set event source priority: %m");
 
         r = sd_event_source_set_enabled(m->dns_stub_route_check_event_source, SD_EVENT_OFF);
         if (r < 0)
@@ -1682,9 +1744,23 @@ static int manager_dns_stub_watch_ipv6_routes(Manager *m) {
 
         r = manager_dns_stub_update_ipv6_routes(m);
         if (ERRNO_IS_NEG_NOT_SUPPORTED(r))
-                return log_error_errno(r, "IPv6 is not available, cannot listen on the IPv6 DNS stub addresses: %m");
+                return log_error_errno(r, "The kernel has no IPv6 support, cannot listen on the IPv6 DNS stub addresses: %m");
         if (r < 0)
                 return log_error_errno(r, "Failed to check the routes of the IPv6 DNS stub addresses: %m");
+        if (r > 0)
+                /* The address listed in the stub resolv.conf changed, e.g. after the routes were lost and
+                 * the configuration was reloaded */
+                (void) manager_write_resolv_conf(m);
+
+        for (size_t i = 0; i < ELEMENTSOF(m->dns_stub_ipv6_route); i++)
+                if (m->dns_stub_ipv6_route[i] == DNS_STUB_ROUTE_OFF_HOST) {
+                        union in_addr_union a;
+
+                        dns_stub_address(AF_INET6, /* proxy= */ i > 0, &a);
+                        return log_error_errno(SYNTHETIC_ERRNO(ENETUNREACH),
+                                               "Queries to the IPv6 DNS stub address %s would leave the host, refusing to listen on it.",
+                                               IN6_ADDR_TO_STRING(&a.in6));
+                }
 
         return 0;
 }
@@ -1799,7 +1875,8 @@ void manager_dns_stub_stop(Manager *m) {
 
         m->dns_stub_route_check_event_source = sd_event_source_disable_unref(m->dns_stub_route_check_event_source);
         m->dns_stub_rtnl = sd_netlink_unref(m->dns_stub_rtnl);
-        m->dns_stub_ipv6_route_missing = m->dns_proxy_stub_ipv6_route_missing = false;
+        FOREACH_ELEMENT(route, m->dns_stub_ipv6_route)
+                *route = DNS_STUB_ROUTE_LOCAL;
 }
 
 static const char* const dns_stub_listener_mode_table[_DNS_STUB_LISTENER_MODE_MAX] = {

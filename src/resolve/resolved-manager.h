@@ -152,13 +152,12 @@ typedef struct Manager {
         sd_event_source *dns_proxy_stub_udp6_event_source;
         sd_event_source *dns_proxy_stub_tcp6_event_source;
 
-        /* Watches the local route for fc53:5353::5353 while the IPv6 stub is used, and whether it is missing */
-        /* Follows the routes of the IPv6 stub addresses, on a separate socket so that route bursts cannot
-         * overrun the one for link and address events */
+        /* Follows the routes of the IPv6 stub addresses (index 0: fc53:5353::5353, 1: fc53:5353::5354)
+         * while they are used, on a separate socket so that route bursts cannot overrun the one for link
+         * and address events */
         sd_netlink *dns_stub_rtnl;
         sd_event_source *dns_stub_route_check_event_source;
-        bool dns_stub_ipv6_route_missing;
-        bool dns_proxy_stub_ipv6_route_missing;
+        DnsStubRoute dns_stub_ipv6_route[2];
 
         Hashmap *polkit_registry;
 
