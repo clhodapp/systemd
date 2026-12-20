@@ -20,9 +20,10 @@
 #define IN6ADDR_DNS_PROXY_STUB_INIT { { { 0xfc,0x53,0x53,0x53, 0,0,0,0, 0,0,0,0, 0,0,0x53,0x54 } } }
 
 /* The priority of the routing policy rules that make the IPv6 stub addresses unreachable when their local
- * routes are missing: after the lookup in the local table (priority 0), before the one in the main table
- * (priority 32766). */
-#define DNS_STUB_IPV6_RULE_PRIORITY 32765U
+ * routes are missing. The kernel creates the rule for the lookup in the local table with priority 0 before
+ * anything else runs, and adds rules after the existing ones with the same priority, so these rules come
+ * right after the local lookup and before all rules with a higher number. */
+#define DNS_STUB_IPV6_RULE_PRIORITY 0U
 
 /* The reverse lookup names of the two IPv6 stub addresses */
 #define DNS_STUB_IPV6_REVERSE_NAME "3.5.3.5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.3.5.3.5.3.5.c.f.ip6.arpa"
